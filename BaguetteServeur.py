@@ -33,6 +33,7 @@ T_MOVE_REL = 1
 T_MOVE_ABS = 2
 T_CLICK = 3
 T_SCROLL = 4
+T_BOUTON = 12
 T_KEY = 5
 T_BYE = 6
 T_PAIR = 7
@@ -58,6 +59,10 @@ MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_HWHEEL = 0x1000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
+
+BOUTONS = {1: (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+           2: (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+           3: (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}
 
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -157,9 +162,7 @@ def deplacer(dx, dy):
 
 
 def clic(bouton=1, fois=1):
-    bas, haut = {1: (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-                 2: (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-                 3: (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}.get(bouton, (0, 0))
+    bas, haut = BOUTONS.get(bouton, (0, 0))
     if not bas:
         return
     for i in range(max(1, min(3, fois))):
@@ -191,6 +194,8 @@ class Serveur:
         # paquet, la souris avancerait par bonds. On garde donc la cible et un fil de
         # poursuite la rejoint a 250 Hz (voir _poursuivre).
         self.cible = None
+        self.enfonce = None           # bouton garde enfonce par le telephone
+        self.dernier_paquet = time.time()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -254,6 +259,22 @@ class Serveur:
         print("  saisir le code ci-dessus. Ctrl+C pour arreter.")
         print("")
 
+    # Le telephone peut disparaitre (Wi-Fi, batterie) pendant un glisser : sans ce
+    # garde-fou, le bouton gauche resterait enfonce et le bureau deviendrait fou.
+    def _surveiller_bouton(self):
+        while True:
+            time.sleep(0.25)
+            with self.verrou:
+                enfonce = self.enfonce
+                vieux = time.time() - self.dernier_paquet
+            if enfonce is not None and vieux > 3.0:
+                bas, haut = BOUTONS.get(enfonce, (0, 0))
+                if haut:
+                    _mouse(0, 0, 0, haut)
+                with self.verrou:
+                    self.enfonce = None
+                print("  bouton relache d'office (telephone muet)")
+
     # -------------------------------------------------- boucle
     def _poursuivre(self):
         """Fil de lissage : rejoint la cible en ~4 tranches de 4 ms (16 ms au total).
@@ -293,6 +314,9 @@ class Serveur:
         fil = threading.Thread(target=self._poursuivre)
         fil.daemon = True
         fil.start()
+        garde = threading.Thread(target=self._surveiller_bouton)
+        garde.daemon = True
+        garde.start()
         while True:
             try:
                 data, addr = self.sock.recvfrom(256)
@@ -308,6 +332,9 @@ class Serveur:
         ip = addr[0]
         kind = data[1]
         charge = data[3:]
+        self.dernier_paquet = time.time()
+        if TRACE and kind in (T_CLICK, T_SCROLL, T_BOUTON):
+            print("  <- type %d : %s" % (kind, charge[:4].hex()))
 
         if kind == T_DISCOVER:
             nom = socket.gethostname()
@@ -361,6 +388,29 @@ class Serveur:
                 if cible is not None:
                     placer(cible[0], cible[1])
                 clic(charge[0], charge[1])
+            elif kind == T_BOUTON and len(charge) >= 2:
+                # Bouton garde enfonce (glisser un fichier, deplacer une fenetre).
+                bouton, enfonce = charge[0], charge[1]
+                bas, haut = BOUTONS.get(bouton, (0, 0))
+                if not bas:
+                    pass
+                elif enfonce:
+                    with self.verrou:
+                        cible = self.cible
+                        self.cible = None
+                    if cible is not None:
+                        placer(cible[0], cible[1])
+                    _mouse(0, 0, 0, bas)
+                    with self.verrou:
+                        self.enfonce = bouton
+                else:
+                    with self.verrou:
+                        cible = self.cible
+                        self.cible = None
+                        self.enfonce = None
+                    if cible is not None:
+                        placer(cible[0], cible[1])
+                    _mouse(0, 0, 0, haut)
             elif kind == T_SCROLL and len(charge) >= 4:
                 dy, dx = struct.unpack("<hh", charge[:4])
                 molette(dy, dx)
@@ -373,6 +423,12 @@ class Serveur:
             elif kind == T_BYE:
                 with self.verrou:
                     self.autorise = None
+                    enfonce = self.enfonce
+                    self.enfonce = None
+                if enfonce is not None:
+                    bas, haut = BOUTONS.get(enfonce, (0, 0))
+                    if haut:
+                        _mouse(0, 0, 0, haut)
                 print("  deconnecte (%s)" % ip)
         except Exception as err:                      # noqa: BLE001
             print("  erreur paquet %d : %s" % (kind, err))

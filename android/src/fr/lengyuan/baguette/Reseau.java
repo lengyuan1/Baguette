@@ -42,6 +42,7 @@ public class Reseau {
     public static final int T_DISCOVER = 9;
     public static final int T_ANNOUNCE = 10;
     public static final int T_PAIRED = 11;
+    public static final int T_BOUTON = 12;
 
     public static class Hote {
         public final String nom;
@@ -353,6 +354,17 @@ public class Reseau {
         byte[] p = paquet(T_CLICK, 2);
         p[3] = (byte) bouton;
         p[4] = (byte) fois;
+        poster(p, cible);
+    }
+
+    /**
+     * Bouton enfonce ou relache, sans le relacher tout de suite : c'est ce qui permet de
+     * glisser (deplacer une fenetre, selectionner du texte) en gardant le doigt pose.
+     */
+    public void bouton(int bouton, boolean enfonce) {
+        byte[] p = paquet(T_BOUTON, 2);
+        p[3] = (byte) bouton;
+        p[4] = (byte) (enfonce ? 1 : 0);
         poster(p, cible);
     }
 

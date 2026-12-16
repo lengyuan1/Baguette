@@ -119,6 +119,19 @@ public class VueBaguette extends View {
     private float rattrapX;
     private float rattrapY;
 
+    // --- gestes : appui = clic, appui maintenu = glisser, deux doigts = clic droit / molette
+    /** Debut de l'appui en cours, 0 si le doigt n'a pas commence sur le pave. */
+    private long presseDepuis;
+    /** Bouton gauche garde enfonce : on glisse (deplacer une fenetre, selectionner). */
+    private boolean glisse;
+    /** Deux doigts poses : clic droit s'ils ne bougent pas, defilement s'ils glissent. */
+    private boolean deuxDoigts;
+    private boolean defile;
+    private float moletteY;
+    private float moletteAccum;
+    /** Le doigt qui reste apres un geste a deux doigts ne doit pas cliquer. */
+    private boolean ignorerLeve;
+
     /** Decalage de finesse, en fraction d'ecran, pour corriger la parallaxe. */
     private volatile float decalageX;
     private volatile float decalageY;
@@ -140,6 +153,28 @@ public class VueBaguette extends View {
                 .getFloat("decalageX", 0f);
         decalageY = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
                 .getFloat("decalageY", 0f);
+        // Le calibrage est garde : sinon il faudrait refaire les 5 etapes a chaque
+        // demarrage (et apres chaque mise a jour). Le bouton "重新校准" reste la pour ca.
+        lacet0 = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_lacet", 0f);
+        tangage0 = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_tangage", 0f);
+        porteeG = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_gauche", 0f);
+        porteeD = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_droite", 0f);
+        porteeHt = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_haut", 0f);
+        porteeBs = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("cal_bas", 0f);
+        calibre = porteeG > 0f && porteeD > 0f && porteeHt > 0f && porteeBs > 0f
+                && contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                        .getInt("cal_axe", -1) == axe;
+        if (calibre) {
+            // Rien a refaire : on vise directement des la premiere image.
+            viseeX = 0.5f;
+            viseeY = 0.5f;
+        }
         try {
             police = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Regular.ttf");
             policeGras = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Bold.ttf");
@@ -172,7 +207,7 @@ public class VueBaguette extends View {
                                 .edit().putString("ip", ip).putString("code", codeEnCours).apply();
                     }
                     vibration(18);
-                    if (mode == MODE_AIR && !sansGyro) {
+                    if (mode == MODE_AIR && !sansGyro && !calibre) {
                         demarrerCalibrage();
                     } else {
                         reseau.position(32768, 32768);
@@ -314,38 +349,51 @@ public class VueBaguette extends View {
         if (gele) {
             long maintenant = System.currentTimeMillis();
             if (!doigtLeve) {
-                return;
-            }
-            long ecoule = maintenant - geleDepuis;
-            // 110 ms : le temps que la secousse du doigt retombe. Plus court, on repart
-            // pendant que le telephone tremble encore ; plus long, la souris "colle".
-            if (ecoule < 110) {
-                return;
-            }
-            float retourLacet = Math.abs(deltaAngle(lacet - lacetGele));
-            float retourTangage = Math.abs(tangage - tangageGele);
-            if (retourLacet <= 0.45f && retourTangage <= 0.45f) {
-                if (stableDepuis == 0) {
-                    stableDepuis = maintenant;
+                // Appui maintenu plus de 300 ms : l'utilisateur veut glisser (deplacer une
+                // fenetre, selectionner du texte). On enfonce le bouton et on rend la main
+                // au suivi, sinon le curseur resterait bloque pendant tout l'appui.
+                if (!glisse && presseDepuis != 0 && maintenant - presseDepuis >= 300) {
+                    glisse = true;
+                    gele = false;
+                    stableDepuis = 0;
+                    reseau.position((int) (viseeX * 65535), (int) (viseeY * 65535));
+                    reseau.bouton(1, true);
+                    vibration(14);
+                } else {
+                    return;
                 }
             } else {
+                long ecoule = maintenant - geleDepuis;
+                // 110 ms : le temps que la secousse du doigt retombe. Plus court, on repart
+                // pendant que le telephone tremble encore ; plus long, la souris "colle".
+                if (ecoule < 110) {
+                    return;
+                }
+                float retourLacet = Math.abs(deltaAngle(lacet - lacetGele));
+                float retourTangage = Math.abs(tangage - tangageGele);
+                if (retourLacet <= 0.45f && retourTangage <= 0.45f) {
+                    if (stableDepuis == 0) {
+                        stableDepuis = maintenant;
+                    }
+                } else {
+                    stableDepuis = 0;
+                }
+                boolean revenu = stableDepuis != 0 && maintenant - stableDepuis >= 20;
+                // Plafond a 200 ms : passe ce delai on repart quoi qu'il arrive. Le residuel
+                // est absorbe en douceur par la rampe, donc il n'y a plus de raison d'attendre.
+                if (!revenu && ecoule < 200) {
+                    return;
+                }
+                gele = false;
                 stableDepuis = 0;
+                // Le curseur ne saute pas sur la nouvelle position : on garde l'ecart et on le
+                // resorbe en ~150 ms. La correspondance "je pointe la = le curseur est la"
+                // redevient donc exacte juste apres, sans a-coup visible.
+                rattrapX = viseeX - positionDepuis(deltaAngle(lacet - lacet0),
+                        deltaAngle(tangage - tangage0))[0];
+                rattrapY = viseeY - positionDepuis(deltaAngle(lacet - lacet0),
+                        deltaAngle(tangage - tangage0))[1];
             }
-            boolean revenu = stableDepuis != 0 && maintenant - stableDepuis >= 20;
-            // Plafond a 200 ms : passe ce delai on repart quoi qu'il arrive. Le residuel
-            // est absorbe en douceur par la rampe, donc il n'y a plus de raison d'attendre.
-            if (!revenu && ecoule < 200) {
-                return;
-            }
-            gele = false;
-            stableDepuis = 0;
-            // Le curseur ne saute pas sur la nouvelle position : on garde l'ecart et on le
-            // resorbe en ~150 ms. La correspondance "je pointe la = le curseur est la"
-            // redevient donc exacte juste apres, sans a-coup visible.
-            rattrapX = viseeX - positionDepuis(deltaAngle(lacet - lacet0),
-                    deltaAngle(tangage - tangage0))[0];
-            rattrapY = viseeY - positionDepuis(deltaAngle(lacet - lacet0),
-                    deltaAngle(tangage - tangage0))[1];
         }
 
         float dx = deltaAngle(lacet - lacet0);
@@ -620,6 +668,10 @@ public class VueBaguette extends View {
             String t = String.format("左 %.0f° 右 %.0f° · 上 %.0f° 下 %.0f°",
                     porteeG, porteeD, porteeHt, porteeBs);
             c.drawText(t, zonePad.left + 14 * dp, zonePad.top + 64 * dp, f);
+            f.setTextSize(10 * dp);
+            f.setColor(0x66FFFFFF);
+            c.drawText("轻点 左键 · 按住 拖动 · 双指 右键 · 双指滑 滚轮",
+                    zonePad.left + 14 * dp, zonePad.top + 88 * dp, f);
         }
 
         if (connecte && calibre) {
@@ -924,6 +976,11 @@ public class VueBaguette extends View {
                     gele = true;
                     doigtLeve = false;
                     stableDepuis = 0;
+                    presseDepuis = 0;
+                    glisse = false;
+                    ignorerLeve = false;
+                    deuxDoigts = false;
+                    defile = false;
                     // Le choc du doigt arrive au capteur AVANT le ACTION_DOWN : on relit la
                     // pose d'il y a 30 ms, sinon on fige deja secoue et on clique a cote.
                     float[] avant = air.viseeIlYa(30);
@@ -1025,7 +1082,9 @@ public class VueBaguette extends View {
                 }
                 if (zonePad.contains(x, y)) {
                     if (mode == MODE_AIR) {
-                        cliquer(1);
+                        // Le clic part au relachement : un appui maintenu devient un
+                        // glisser, un appui court un clic.
+                        presseDepuis = System.currentTimeMillis();
                         return true;
                     }
                     doigtX = x;
@@ -1042,12 +1101,46 @@ public class VueBaguette extends View {
                 return true;
 
             case MotionEvent.ACTION_POINTER_DOWN:
+                if (mode == MODE_AIR && e.getPointerCount() == 2) {
+                    // Deux doigts : on annule le clic gauche en attente. Ce sera un clic
+                    // droit s'ils ne bougent pas, un defilement s'ils glissent.
+                    if (glisse) {
+                        reseau.bouton(1, false);
+                        glisse = false;
+                    }
+                    gele = false;
+                    deuxDoigts = true;
+                    defile = false;
+                    moletteAccum = 0;
+                    moletteY = (e.getY(0) + e.getY(1)) / 2f;
+                    return true;
+                }
                 if (e.getPointerCount() >= 2) {
                     pincementY = (e.getY(0) + e.getY(1)) / 2f;
                 }
                 return true;
 
             case MotionEvent.ACTION_MOVE:
+                if (mode == MODE_AIR && deuxDoigts && e.getPointerCount() >= 2) {
+                    float moyenne = (e.getY(0) + e.getY(1)) / 2f;
+                    float ecart = moyenne - moletteY;
+                    moletteY = moyenne;
+                    moletteAccum += ecart;
+                    // Il faut avoir glisse franchement : sinon deux doigts qui tremblent
+                    // un peu deviendraient un defilement et le clic droit serait perdu.
+                    if (!defile && Math.abs(moletteAccum) > 12 * dp) {
+                        defile = true;
+                    }
+                    if (defile) {
+                        // Doigts vers le haut = molette vers le haut, comme un pave tactile.
+                        int crans = (int) (moletteAccum / (14 * dp));
+                        if (crans != 0) {
+                            reseau.molette(-crans * 120, 0);
+                            moletteAccum -= crans * 14 * dp;
+                        }
+                    }
+                    return true;
+                }
                 if (mode == MODE_PAD && doigtPose && e.getPointerCount() >= 2) {
                     float moyenne = (e.getY(0) + e.getY(1)) / 2f;
                     if (pincementY == 0) {
@@ -1076,6 +1169,17 @@ public class VueBaguette extends View {
                 return true;
 
             case MotionEvent.ACTION_POINTER_UP:
+                if (mode == MODE_AIR && deuxDoigts) {
+                    if (!defile) {
+                        // Deux doigts sans glisser : clic droit, la ou on visait.
+                        vibration(12);
+                        cliquer(2);
+                    }
+                    deuxDoigts = false;
+                    defile = false;
+                    ignorerLeve = true;
+                    return true;
+                }
                 if (doigtPose && e.getPointerCount() >= 2) {
                     pincementY = 0;
                 }
@@ -1083,11 +1187,39 @@ public class VueBaguette extends View {
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                if (mode == MODE_AIR && gele) {
-                    doigtLeve = true;
-                    geleDepuis = System.currentTimeMillis();
-                    stableDepuis = 0;
-                    return true;
+                if (mode == MODE_AIR) {
+                    if (ignorerLeve) {
+                        ignorerLeve = false;
+                        deuxDoigts = false;
+                        presseDepuis = 0;
+                        return true;
+                    }
+                    if (glisse) {
+                        // Fin du glisser : on relache le bouton la ou on a laché.
+                        reseau.bouton(1, false);
+                        glisse = false;
+                        gele = false;
+                        doigtLeve = true;
+                        rattrapX = 0f;
+                        rattrapY = 0f;
+                        presseDepuis = 0;
+                        vibration(8);
+                        return true;
+                    }
+                    if (gele) {
+                        boolean tape = action == MotionEvent.ACTION_UP && presseDepuis != 0
+                                && System.currentTimeMillis() - presseDepuis < 300;
+                        presseDepuis = 0;
+                        doigtLeve = true;
+                        geleDepuis = System.currentTimeMillis();
+                        stableDepuis = 0;
+                        if (tape) {
+                            cliquer(1);
+                        } else {
+                            gele = false;
+                        }
+                        return true;
+                    }
                 }
                 if (mode == MODE_PAD && doigtPose) {
                     boolean tape = e.getEventTime() - doigtDebut < 230
@@ -1291,6 +1423,15 @@ public class VueBaguette extends View {
         porteeBs = bas;
         calibrage = false;
         calibre = true;
+        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE).edit()
+                .putFloat("cal_lacet", lacet0)
+                .putFloat("cal_tangage", tangage0)
+                .putFloat("cal_gauche", porteeG)
+                .putFloat("cal_droite", porteeD)
+                .putFloat("cal_haut", porteeHt)
+                .putFloat("cal_bas", porteeBs)
+                .putInt("cal_axe", axe)
+                .apply();
         viseeX = 0.5f;
         viseeY = 0.5f;
         dernierX = -1;
