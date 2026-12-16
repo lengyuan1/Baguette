@@ -115,6 +115,9 @@ public class VueBaguette extends View {
     private float lacetGele;
     private float tangageGele;
     private long dernierClic;
+    /** Ecart residuel a resorber en douceur quand la visee reprend apres un clic. */
+    private float rattrapX;
+    private float rattrapY;
 
     /** Decalage de finesse, en fraction d'ecran, pour corriger la parallaxe. */
     private volatile float decalageX;
@@ -267,6 +270,20 @@ public class VueBaguette extends View {
 
     // ------------------------------------------------------------- visee
 
+    /**
+     * Position ecran (0..1) pour un ecart d'angle donne, sans effet de bord.
+     * Projection gnomonique : on convertit l'angle en tangente, comme un vrai rayon qui
+     * touche l'ecran. Les cotes gauche/droite et haut/bas sont mesures separement, donc un
+     * telephone tenu de travers reste juste.
+     */
+    private float[] positionDepuis(float dx, float dy) {
+        float ux = tangenteRapport(dx, dx >= 0 ? porteeD : porteeG);
+        float uy = tangenteRapport(dy, dy >= 0 ? porteeHt : porteeBs);
+        float nx = 0.5f + 0.5f * ux * sensibilite + decalageX;
+        float ny = 0.5f - 0.5f * uy * sensibilite + decalageY;
+        return new float[]{Math.max(0f, Math.min(1f, nx)), Math.max(0f, Math.min(1f, ny))};
+    }
+
     private void viser(float lacet, float tangage) {
         // Telephone pointe vers le sol ou le plafond : le lacet n'a plus de sens, on gele
         // le curseur au lieu de le laisser partir dans un coin.
@@ -320,9 +337,13 @@ public class VueBaguette extends View {
             }
             gele = false;
             stableDepuis = 0;
-            // On ne recale pas l'origine : si la main a vraiment bouge, le curseur doit
-            // suivre. Le cas normal (le telephone revient a moins de 0,3 deg) ne deplace
-            // donc le curseur que de quelques pixels.
+            // Le curseur ne saute pas sur la nouvelle position : on garde l'ecart et on le
+            // resorbe en ~150 ms. La correspondance "je pointe la = le curseur est la"
+            // redevient donc exacte juste apres, sans a-coup visible.
+            rattrapX = viseeX - positionDepuis(deltaAngle(lacet - lacet0),
+                    deltaAngle(tangage - tangage0))[0];
+            rattrapY = viseeY - positionDepuis(deltaAngle(lacet - lacet0),
+                    deltaAngle(tangage - tangage0))[1];
         }
 
         float dx = deltaAngle(lacet - lacet0);
@@ -331,16 +352,24 @@ public class VueBaguette extends View {
         dx = horsZone(dx, 0.02f);
         dy = horsZone(dy, 0.02f);
 
-        // Projection gnomonique : on convertit l'angle en tangente, comme un vrai rayon
-        // qui touche l'ecran. Les cotes gauche/droite et haut/bas sont mesures separement,
-        // donc un telephone tenu de travers reste juste.
-        float ux = tangenteRapport(dx, dx >= 0 ? porteeD : porteeG);
-        float uy = tangenteRapport(dy, dy >= 0 ? porteeHt : porteeBs);
-
-        float nx = 0.5f + 0.5f * ux * sensibilite + decalageX;
-        float ny = 0.5f - 0.5f * uy * sensibilite + decalageY;
-        nx = Math.max(0f, Math.min(1f, nx));
-        ny = Math.max(0f, Math.min(1f, ny));
+        float[] cible = positionDepuis(dx, dy);
+        float nx = cible[0];
+        float ny = cible[1];
+        // Rattrapage : quand la visee reprend apres un clic, on ne saute pas d'un coup sur
+        // la nouvelle position. On garde un decalage qui s'efface en ~150 ms, donc l'oeil
+        // voit un glissement au lieu d'un saut, et la correspondance redevient exacte.
+        if (rattrapX != 0f || rattrapY != 0f) {
+            nx = Math.max(0f, Math.min(1f, nx + rattrapX));
+            ny = Math.max(0f, Math.min(1f, ny + rattrapY));
+            rattrapX *= 0.80f;
+            rattrapY *= 0.80f;
+            if (Math.abs(rattrapX) < 0.0004f) {
+                rattrapX = 0f;
+            }
+            if (Math.abs(rattrapY) < 0.0004f) {
+                rattrapY = 0f;
+            }
+        }
         // Lissage adaptatif : un grand mouvement passe direct (sinon on "traine"), une
         // petite correction est a peine lissee (0,95) pour rester pile sous le doigt.
         float ecart = Math.max(Math.abs(nx - viseeX), Math.abs(ny - viseeY));
@@ -893,8 +922,20 @@ public class VueBaguette extends View {
                     gele = true;
                     doigtLeve = false;
                     stableDepuis = 0;
-                    lacetGele = air.lacet();
-                    tangageGele = air.tangage();
+                    // Le choc du doigt arrive au capteur AVANT le ACTION_DOWN : on relit la
+                    // pose d'il y a 30 ms, sinon on fige deja secoue et on clique a cote.
+                    float[] avant = air.viseeIlYa(30);
+                    if (avant != null) {
+                        lacetGele = avant[0];
+                        tangageGele = avant[1];
+                        float[] p = positionDepuis(deltaAngle(avant[0] - lacet0),
+                                deltaAngle(avant[1] - tangage0));
+                        viseeX = p[0];
+                        viseeY = p[1];
+                    } else {
+                        lacetGele = air.lacet();
+                        tangageGele = air.tangage();
+                    }
                 }
                 if (zoneEtat.contains(x, y)) {
                     vibration(12);
@@ -1113,6 +1154,9 @@ public class VueBaguette extends View {
         getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
                 .edit().putInt("axe", axe).apply();
         calibre = false;
+        gele = false;
+        rattrapX = 0f;
+        rattrapY = 0f;
         vibration(12);
         invalidate();
     }
@@ -1154,6 +1198,9 @@ public class VueBaguette extends View {
         calibrage = true;
         etapeCalibrage = 0;
         calibre = false;
+        gele = false;
+        rattrapX = 0f;
+        rattrapY = 0f;
         messageCalibrage = "";
         synchronized (historique) {
             historique.clear();
