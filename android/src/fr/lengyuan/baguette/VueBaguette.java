@@ -1,0 +1,1139 @@
+package fr.lengyuan.baguette;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Vibrator;
+import android.view.MotionEvent;
+import android.view.View;
+
+/**
+ * Tout l'ecran est dessine ici : une seule vue, aucun fichier de mise en page.
+ * Deux facons de bouger le curseur : viser avec le telephone, ou glisser le doigt.
+ */
+public class VueBaguette extends View {
+
+    private static final int FOND = 0xFF0E1116;
+    private static final int SURFACE = 0xFF151A21;
+    private static final int SURFACE2 = 0xFF1C222B;
+    private static final int BORD = 0xFF252C37;
+    private static final int TXT = 0xFFE6EAF0;
+    private static final int TXT_DOUX = 0xFF8A93A0;
+    private static final int BLEU = 0xFF4B84F7;
+    private static final int VERT = 0xFF3DD68C;
+    private static final int ORANGE = 0xFFE8A33D;
+
+    private static final int MODE_AIR = 0;
+    private static final int MODE_PAD = 1;
+    private static final int CALIBRAGE_ETAPES = 5;
+
+    private final Reseau reseau = new Reseau();
+    private final Air air;
+    private final Vibrator vibreur;
+
+    private float dp;
+    private final Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint trait = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Typeface police;
+    private Typeface policeGras;
+
+    private int margeHaut;
+    private int margeBas;
+
+    private final RectF zoneEtat = new RectF();
+    private final RectF[] zoneMode = {new RectF(), new RectF()};
+    private final RectF zonePad = new RectF();
+    private final RectF zoneGauche = new RectF();
+    private final RectF zoneDroite = new RectF();
+    private final RectF zoneMolette = new RectF();
+    private final RectF zonePlus = new RectF();
+    private final RectF zoneRecalibrer = new RectF();
+    private final RectF zoneAxe = new RectF();
+    private final RectF zoneSensMoins = new RectF();
+    private final RectF zoneSensPlus = new RectF();
+    private final RectF zoneCalibrage = new RectF();
+    private final RectF zoneBureau = new RectF();
+    private final RectF zoneMaj = new RectF();
+    private final RectF[][] zoneTouches = {{new RectF(), new RectF(), new RectF(),
+            new RectF(), new RectF()}, {new RectF(), new RectF(), new RectF(),
+            new RectF(), new RectF()}};
+    private final RectF rr = new RectF();
+    private final RectF rr2 = new RectF();
+
+    private volatile int mode = MODE_AIR;
+    private volatile boolean plusOuvert;
+    private volatile int axe = Air.AXE_HAUT;
+
+    private String hoteNom = "";
+    private String hoteIp = "";
+    private String codeEnCours;
+    private Runnable surHoteTrouve;
+    private Runnable demandeMaj;
+    private volatile boolean connecte;
+    private String messageEtat = "";
+
+    private volatile float viseeX = 0.5f;
+    private volatile float viseeY = 0.5f;
+    private volatile long dernierEnvoi;
+    private volatile float dernierX = -1;
+    private volatile float dernierY = -1;
+
+    private volatile boolean calibrage;
+    private int etapeCalibrage;
+    private final float[] lacets = new float[CALIBRAGE_ETAPES];
+    private final float[] tangages = new float[CALIBRAGE_ETAPES];
+    private volatile float lacet0, tangage0, porteeG = 20f, porteeD = 20f, porteeHt = 14f, porteeBs = 14f;
+    private volatile float sensibilite = 0.85f;
+    private String messageCalibrage = "";
+    private final java.util.ArrayList<float[]> historique = new java.util.ArrayList<float[]>();
+    private volatile boolean calibre;
+    private long calibrageBattement;
+    private boolean sansGyro;
+    private float dernierLacetBrut = Float.NaN;
+    private float dernierTangageBrut;
+    private int sauts;
+
+    private float doigtX, doigtY;
+    private boolean doigtPose;
+    private long doigtDebut;
+    private float cumulX, cumulY;
+    private float pincementY;
+
+    private Runnable demandeConnexion;
+
+    public VueBaguette(Context contexte) {
+        super(contexte);
+        dp = contexte.getResources().getDisplayMetrics().density;
+        air = new Air(contexte);
+        vibreur = (Vibrator) contexte.getSystemService(Context.VIBRATOR_SERVICE);
+        sansGyro = !air.disponible();
+        axe = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getInt("axe", Air.AXE_HAUT);
+        air.setAxe(axe);
+        sensibilite = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("sensibilite", 0.85f);
+        try {
+            police = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Regular.ttf");
+            policeGras = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Bold.ttf");
+        } catch (RuntimeException e) {
+            police = Typeface.SANS_SERIF;
+            policeGras = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+        }
+        trait.setStyle(Paint.Style.STROKE);
+        trait.setStrokeWidth(1.2f * dp);
+        reseau.brancher(new Reseau.Ecoute() {
+            @Override
+            public void surHote(Reseau.Hote hote) {
+                if (hote.ip != null) {
+                    hoteIp = hote.ip;
+                    hoteNom = hote.nom;
+                    if (surHoteTrouve != null) {
+                        surHoteTrouve.run();
+                    }
+                }
+                invalidate();
+            }
+
+            @Override
+            public void surAppariement(boolean accepte, int largeur, int hauteur) {
+                connecte = accepte;
+                if (accepte) {
+                    String ip = reseau.cible();
+                    if (ip != null && codeEnCours != null) {
+                        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                                .edit().putString("ip", ip).putString("code", codeEnCours).apply();
+                    }
+                    vibration(18);
+                    if (mode == MODE_AIR && !sansGyro) {
+                        demarrerCalibrage();
+                    } else {
+                        reseau.position(32768, 32768);
+                    }
+                }
+                invalidate();
+            }
+
+            @Override
+            public void surEtat(boolean ok) {
+                connecte = ok;
+                invalidate();
+            }
+        });
+        air.brancher(new Air.Ecoute() {
+            @Override
+            public void surVisee(float lacet, float tangage) {
+                synchronized (historique) {
+                    historique.add(new float[]{lacet, tangage});
+                    while (historique.size() > 20) {
+                        historique.remove(0);
+                    }
+                }
+                if (mode == MODE_AIR && connecte && calibre && !calibrage) {
+                    viser(lacet, tangage);
+                }
+            }
+        });
+        reseau.demarrer();
+    }
+
+    public void reveiller() {
+        reseau.demarrer();
+        if (mode == MODE_AIR) {
+            air.demarrer();
+        }
+        invalidate();
+    }
+
+    public void endormir() {
+        air.arreter();
+    }
+
+    public void definirMarges(int haut, int bas) {
+        margeHaut = haut;
+        margeBas = bas;
+        invalidate();
+    }
+
+    public Reseau reseau() {
+        return reseau;
+    }
+
+    public void surDemandeConnexion(Runnable r) {
+        demandeConnexion = r;
+    }
+
+    public void surDemandeMaj(Runnable r) {
+        demandeMaj = r;
+    }
+
+    public boolean enCalibrage() {
+        return calibrage;
+    }
+
+    public void chercher() {
+        reseau.decouvrir();
+        invalidate();
+    }
+
+    public String hoteIp() {
+        return hoteIp;
+    }
+
+    public boolean connecte() {
+        return connecte;
+    }
+
+    public void surHoteTrouve(Runnable r) {
+        surHoteTrouve = r;
+    }
+
+    public void connecterA(String ip, String code) {
+        hoteNom = ip;
+        codeEnCours = code;
+        reseau.apparier(ip, code);
+        invalidate();
+    }
+
+    public void oublierHote() {
+        reseau.oublier();
+        connecte = false;
+        invalidate();
+    }
+
+    // ------------------------------------------------------------- visee
+
+    private void viser(float lacet, float tangage) {
+        // Telephone pointe vers le sol ou le plafond : le lacet n'a plus de sens, on gele
+        // le curseur au lieu de le laisser partir dans un coin.
+        if (air.horizontal() < 0.45f) {
+            return;
+        }
+        // Un boussole qui hoquette peut sauter de 180 degres d'un coup : on ignore les
+        // sauts isoles (mais on les accepte s'ils persistent, l'utilisateur a peut-etre
+        // vraiment retourne le telephone).
+        if (!Float.isNaN(dernierLacetBrut)) {
+            float sautLacet = Math.abs(deltaAngle(lacet - dernierLacetBrut));
+            float sautTangage = Math.abs(tangage - dernierTangageBrut);
+            if (sautLacet > 35f || sautTangage > 35f) {
+                sauts++;
+                if (sauts < 3) {
+                    return;
+                }
+            } else {
+                sauts = 0;
+            }
+        }
+        dernierLacetBrut = lacet;
+        dernierTangageBrut = tangage;
+        float dx = deltaAngle(lacet - lacet0);
+        float dy = deltaAngle(tangage - tangage0);
+        // Zone morte minuscule : juste de quoi ignorer le tremblement du capteur au repos.
+        dx = horsZone(dx, 0.08f);
+        dy = horsZone(dy, 0.08f);
+
+        // Projection gnomonique : on convertit l'angle en tangente, comme un vrai rayon
+        // qui touche l'ecran. Les cotes gauche/droite et haut/bas sont mesures separement,
+        // donc un telephone tenu de travers reste juste.
+        float ux = tangenteRapport(dx, dx >= 0 ? porteeD : porteeG);
+        float uy = tangenteRapport(dy, dy >= 0 ? porteeHt : porteeBs);
+
+        float nx = 0.5f + 0.5f * ux * sensibilite;
+        float ny = 0.5f - 0.5f * uy * sensibilite;
+        nx = Math.max(0f, Math.min(1f, nx));
+        ny = Math.max(0f, Math.min(1f, ny));
+        // Lissage adaptatif : un grand mouvement passe direct (sinon on "traine"), une
+        // petite correction est legerement lissee pour ne pas trembler.
+        float ecart = Math.max(Math.abs(nx - viseeX), Math.abs(ny - viseeY));
+        float melange = ecart > 0.02f ? 1f : 0.80f;
+        viseeX += (nx - viseeX) * melange;
+        viseeY += (ny - viseeY) * melange;
+
+        long maintenant = System.currentTimeMillis();
+        if (maintenant - dernierEnvoi < 4) {
+            return;
+        }
+        dernierEnvoi = maintenant;
+        if (dernierX >= 0 && Math.abs(viseeX - dernierX) < 0.0006f
+                && Math.abs(viseeY - dernierY) < 0.0006f) {
+            return;
+        }
+        dernierX = viseeX;
+        dernierY = viseeY;
+        reseau.position((int) (viseeX * 65535), (int) (viseeY * 65535));
+        postInvalidateOnAnimation();
+    }
+
+    /** tan(angle) / tan(bord) : 1 quand on vise exactement le bord calibre. */
+    private float tangenteRapport(float angle, float bord) {
+        float limite = Math.max(4f, bord);
+        float haut = (float) Math.tan(Math.toRadians(angle));
+        float bas = (float) Math.tan(Math.toRadians(limite));
+        if (Math.abs(bas) < 1e-4f) {
+            bas = 1e-4f;
+        }
+        return Math.max(-1.6f, Math.min(1.6f, haut / bas));
+    }
+
+    private float horsZone(float valeur, float zone) {
+        if (Math.abs(valeur) <= zone) {
+            return 0f;
+        }
+        return valeur - Math.signum(valeur) * zone;
+    }
+
+    private float deltaAngle(float degres) {
+        while (degres > 180f) {
+            degres -= 360f;
+        }
+        while (degres < -180f) {
+            degres += 360f;
+        }
+        return degres;
+    }
+
+    private float faireCourt(float angle) {
+        return deltaAngle(angle);
+    }
+
+    // ------------------------------------------------------------- dessin
+
+    @Override
+    protected void onDraw(Canvas c) {
+        super.onDraw(c);
+        c.drawColor(FOND);
+        float W = getWidth();
+        float H = getHeight() - margeBas;
+        float haut = margeHaut;
+        float pad = 18 * dp;
+
+        entete(c, W, haut, pad);
+        modes(c, W, haut, pad);
+        plateau(c, W, haut, H, pad);
+        actions(c, W, H, pad);
+        if (plusOuvert) {
+            tiroir(c, W, H, pad);
+        }
+        if (calibrage) {
+            ecranCalibrage(c, W, H);
+        } else if (connecte) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    private void entete(Canvas c, float W, float haut, float pad) {
+        float y = haut + 18 * dp;
+        f.setTypeface(policeGras);
+        f.setColor(TXT);
+        f.setTextSize(23 * dp);
+        c.drawText("BAGUETTE", pad, y + 20 * dp, f);
+
+        f.setTypeface(police);
+        f.setColor(TXT_DOUX);
+        f.setTextSize(11.5f * dp);
+        c.drawText("手机当鼠标 · 指哪打哪", pad, y + 40 * dp, f);
+
+        float largeur = 156 * dp;
+        float h = 38 * dp;
+        zoneEtat.set(W - pad - largeur, y + 2 * dp, W - pad, y + 2 * dp + h);
+        rr.set(zoneEtat);
+        f.setColor(connecte ? 0x1A3DD68C : SURFACE);
+        c.drawRoundRect(rr, h / 2f, h / 2f, f);
+        trait.setColor(connecte ? 0x553DD68C : BORD);
+        c.drawRoundRect(rr, h / 2f, h / 2f, trait);
+
+        f.setColor(connecte ? VERT : TXT_DOUX);
+        c.drawCircle(zoneEtat.left + 17 * dp, zoneEtat.centerY(), 3.5f * dp, f);
+        f.setColor(connecte ? TXT : TXT_DOUX);
+        f.setTypeface(police);
+        f.setTextSize(11 * dp);
+        String texte = connecte ? (hoteNom.isEmpty() ? "已连接" : hoteNom) : "未连接 · 点这里";
+        texte = couper(texte, zoneEtat.width() - 32 * dp, 11 * dp);
+        c.drawText(texte, zoneEtat.left + 29 * dp, zoneEtat.centerY() + 4 * dp, f);
+    }
+
+    private void modes(Canvas c, float W, float haut, float pad) {
+        float y = haut + 73 * dp;
+        float h = 42 * dp;
+        float largeur = (W - 2 * pad - 6 * dp) / 2f;
+        String[] titres = {"空中鼠标", "触控板"};
+        for (int i = 0; i < 2; i++) {
+            zoneMode[i].set(pad + i * (largeur + 6 * dp), y,
+                    pad + i * (largeur + 6 * dp) + largeur, y + h);
+            rr.set(zoneMode[i]);
+            boolean actif = mode == i;
+            f.setColor(actif ? 0x224B84F7 : SURFACE);
+            c.drawRoundRect(rr, 12 * dp, 12 * dp, f);
+            trait.setColor(actif ? 0x884B84F7 : BORD);
+            c.drawRoundRect(rr, 12 * dp, 12 * dp, trait);
+            f.setColor(actif ? TXT : TXT_DOUX);
+            f.setTypeface(actif ? policeGras : police);
+            f.setTextSize(13 * dp);
+            float lt = f.measureText(titres[i]);
+            c.drawText(titres[i], zoneMode[i].centerX() - lt / 2f,
+                    zoneMode[i].centerY() + 4.5f * dp, f);
+        }
+    }
+
+    private void plateau(Canvas c, float W, float haut, float H, float pad) {
+        float y = haut + 124 * dp;
+        float bas = H - 104 * dp;
+        zonePad.set(pad, y, W - pad, bas);
+        rr.set(zonePad);
+        f.setColor(SURFACE);
+        c.drawRoundRect(rr, 20 * dp, 20 * dp, f);
+
+        c.save();
+        c.clipRect(rr);
+        trait.setColor(0x0EFFFFFF);
+        trait.setStrokeWidth(1 * dp);
+        for (float gx = zonePad.left + 40 * dp; gx < zonePad.right; gx += 40 * dp) {
+            c.drawLine(gx, zonePad.top, gx, zonePad.bottom, trait);
+        }
+        for (float gy = zonePad.top + 40 * dp; gy < zonePad.bottom; gy += 40 * dp) {
+            c.drawLine(zonePad.left, gy, zonePad.right, gy, trait);
+        }
+        c.restore();
+        trait.setStrokeWidth(1.2f * dp);
+
+        if (mode == MODE_AIR) {
+            dessinerVisee(c);
+        } else {
+            dessinerPave(c);
+        }
+        trait.setColor(BORD);
+        c.drawRoundRect(rr, 20 * dp, 20 * dp, trait);
+
+        if (mode == MODE_AIR) {
+            // Chip : avec quelle partie du telephone on vise.
+            float lc = 96 * dp;
+            float hc = 30 * dp;
+            zoneAxe.set(zonePad.left + 12 * dp, zonePad.top + 12 * dp,
+                    zonePad.left + 12 * dp + lc, zonePad.top + 12 * dp + hc);
+            rr.set(zoneAxe);
+            f.setShader(null);
+            f.setColor(0x2EFFFFFF);
+            c.drawRoundRect(rr, hc / 2f, hc / 2f, f);
+            f.setColor(TXT);
+            f.setTypeface(police);
+            f.setTextSize(11 * dp);
+            String nomAxe = axe == Air.AXE_HAUT ? "顶部指" : "背面对";
+            float la = f.measureText(nomAxe);
+            c.drawText(nomAxe, zoneAxe.centerX() - la / 2f, zoneAxe.centerY() + 4 * dp, f);
+
+            float w = 74 * dp;
+            float h = 30 * dp;
+            zoneRecalibrer.set(zonePad.right - w - 12 * dp, zonePad.top + 12 * dp,
+                    zonePad.right - 12 * dp, zonePad.top + 12 * dp + h);
+            rr.set(zoneRecalibrer);
+            f.setShader(null);
+            f.setColor(0x2EFFFFFF);
+            c.drawRoundRect(rr, h / 2f, h / 2f, f);
+            f.setColor(TXT);
+            f.setTypeface(police);
+            f.setTextSize(11 * dp);
+            float lt = f.measureText("重新校准");
+            c.drawText("重新校准", zoneRecalibrer.centerX() - lt / 2f,
+                    zoneRecalibrer.centerY() + 4 * dp, f);
+        } else {
+            f.setColor(TXT_DOUX);
+            f.setTypeface(police);
+            f.setTextSize(10.5f * dp);
+            String aide = "单指拖动 · 轻点左键 · 双指上下滚动";
+            float lt = f.measureText(aide);
+            c.drawText(aide, zonePad.centerX() - lt / 2f, zonePad.bottom - 15 * dp, f);
+        }
+    }
+
+    private void dessinerVisee(Canvas c) {
+        float cx = zonePad.left + viseeX * zonePad.width();
+        float cy = zonePad.top + viseeY * zonePad.height();
+
+        trait.setColor(0x554B84F7);
+        trait.setStrokeWidth(1.4f * dp);
+        c.drawLine(cx - 22 * dp, cy, cx + 22 * dp, cy, trait);
+        c.drawLine(cx, cy - 22 * dp, cx, cy + 22 * dp, trait);
+        trait.setStrokeWidth(1.2f * dp);
+
+        f.setShader(new android.graphics.RadialGradient(cx, cy, 48 * dp,
+                new int[]{0x554B84F7, 0x00000000}, new float[]{0f, 1f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, 48 * dp, f);
+        f.setShader(null);
+        f.setColor(BLEU);
+        c.drawCircle(cx, cy, 7 * dp, f);
+        f.setColor(0xCCFFFFFF);
+        c.drawCircle(cx, cy, 2.6f * dp, f);
+
+        f.setTypeface(police);
+        if (!connecte) {
+            f.setColor(TXT_DOUX);
+            f.setTextSize(12 * dp);
+            String t = "先点右上角连接电脑";
+            float lt = f.measureText(t);
+            c.drawText(t, zonePad.centerX() - lt / 2f, zonePad.centerY() - 96 * dp, f);
+        } else if (sansGyro) {
+            f.setColor(ORANGE);
+            f.setTextSize(12 * dp);
+            String t = "这台手机没有陀螺仪，请用触控板";
+            float lt = f.measureText(t);
+            c.drawText(t, zonePad.centerX() - lt / 2f, zonePad.centerY() - 96 * dp, f);
+        } else if (!calibre) {
+            f.setColor(ORANGE);
+            f.setTextSize(12 * dp);
+            String t = "点右上角「重新校准」开始";
+            float lt = f.measureText(t);
+            c.drawText(t, zonePad.centerX() - lt / 2f, zonePad.centerY() - 96 * dp, f);
+        } else {
+            f.setColor(TXT_DOUX);
+            f.setTextSize(10.5f * dp);
+            String t = String.format("左 %.0f° 右 %.0f° · 上 %.0f° 下 %.0f°",
+                    porteeG, porteeD, porteeHt, porteeBs);
+            c.drawText(t, zonePad.left + 14 * dp, zonePad.top + 64 * dp, f);
+        }
+
+        if (connecte && calibre) {
+            dessinerSensibilite(c);
+        }
+    }
+
+    /** Petit reglage de sensibilite, sous le point de visee. */
+    private void dessinerSensibilite(Canvas c) {
+        float largeur = zonePad.width() - 28 * dp;
+        float h = 44 * dp;
+        float gauche = zonePad.centerX() - largeur / 2f;
+        float haut = zonePad.bottom - h - 16 * dp;
+
+        zoneSensMoins.set(gauche, haut, gauche + 56 * dp, haut + h);
+        zoneSensPlus.set(gauche + largeur - 56 * dp, haut, gauche + largeur, haut + h);
+
+        f.setShader(null);
+        for (int i = 0; i < 2; i++) {
+            RectF zone = i == 0 ? zoneSensMoins : zoneSensPlus;
+            rr.set(zone);
+            f.setColor(SURFACE2);
+            c.drawRoundRect(rr, h / 2f, h / 2f, f);
+            trait.setColor(BORD);
+            c.drawRoundRect(rr, h / 2f, h / 2f, trait);
+            f.setColor(TXT);
+            f.setTypeface(policeGras);
+            f.setTextSize(18 * dp);
+            String signe = i == 0 ? "−" : "+";
+            float ls = f.measureText(signe);
+            c.drawText(signe, zone.centerX() - ls / 2f, zone.centerY() + 6.5f * dp, f);
+        }
+
+        f.setColor(TXT_DOUX);
+        f.setTypeface(police);
+        f.setTextSize(11 * dp);
+        String t = "灵敏度";
+        c.drawText(t, zoneSensMoins.right + 10 * dp, haut + 15 * dp, f);
+
+        f.setColor(TXT);
+        f.setTypeface(policeGras);
+        f.setTextSize(15 * dp);
+        String valeur = String.format("%.2f×", sensibilite);
+        c.drawText(valeur, zoneSensMoins.right + 10 * dp, haut + 34 * dp, f);
+    }
+
+    private void dessinerPave(Canvas c) {
+        if (!doigtPose) {
+            return;
+        }
+        f.setShader(new android.graphics.RadialGradient(doigtX, doigtY, 54 * dp,
+                new int[]{0x334B84F7, 0x00000000}, new float[]{0f, 1f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(doigtX, doigtY, 54 * dp, f);
+        f.setShader(null);
+        f.setColor(0x444B84F7);
+        c.drawCircle(doigtX, doigtY, 26 * dp, f);
+        f.setColor(0xCCFFFFFF);
+        c.drawCircle(doigtX, doigtY, 6 * dp, f);
+    }
+
+    private void actions(Canvas c, float W, float H, float pad) {
+        float h = 62 * dp;
+        float y = H - 24 * dp - h;
+        float ecart = 8 * dp;
+        float largeur = (W - 2 * pad - 3 * ecart) / 4f;
+        String[] titres = {"左键", "右键", "滚动", "更多"};
+        RectF[] zones = {zoneGauche, zoneDroite, zoneMolette, zonePlus};
+        for (int i = 0; i < 4; i++) {
+            zones[i].set(pad + i * (largeur + ecart), y,
+                    pad + i * (largeur + ecart) + largeur, y + h);
+            rr.set(zones[i]);
+            boolean principal = i == 0;
+            f.setColor(principal ? BLEU : (i == 3 && plusOuvert ? 0x224B84F7 : SURFACE2));
+            c.drawRoundRect(rr, 16 * dp, 16 * dp, f);
+            if (!principal) {
+                trait.setColor(i == 3 && plusOuvert ? 0x884B84F7 : BORD);
+                c.drawRoundRect(rr, 16 * dp, 16 * dp, trait);
+            }
+            f.setColor(TXT);
+            f.setTypeface(policeGras);
+            f.setTextSize(12.5f * dp);
+            float lt = f.measureText(titres[i]);
+            c.drawText(titres[i], zones[i].centerX() - lt / 2f,
+                    zones[i].centerY() + 4.5f * dp, f);
+        }
+    }
+
+    private void tiroir(Canvas c, float W, float H, float pad) {
+        float h = 200 * dp;
+        float y = H - 24 * dp - 62 * dp - 10 * dp - h;
+        rr.set(pad, y, W - pad, y + h);
+        f.setColor(SURFACE2);
+        c.drawRoundRect(rr, 18 * dp, 18 * dp, f);
+        trait.setColor(BORD);
+        c.drawRoundRect(rr, 18 * dp, 18 * dp, trait);
+
+        String[][] titres = {
+                {"F5", "→", "←", "Esc", "B"},
+                {"音量+", "音量−", "静音", "播放", "下一首"},
+        };
+        int[][] codes = {
+                {0x74, 0x27, 0x25, 0x1B, 0x42},
+                {0xAF, 0xAE, 0xAD, 0xB3, 0xB0},
+        };
+        float cote = (rr.width() - 6 * 10 * dp) / 5f;
+        for (int ligne = 0; ligne < 2; ligne++) {
+            for (int i = 0; i < 5; i++) {
+                float bx = rr.left + 5 * dp + i * (cote + 10 * dp);
+                float by = rr.top + 12 * dp + ligne * 46 * dp;
+                RectF zone = new RectF(bx, by, bx + cote, by + 38 * dp);
+                zoneTouches[ligne][i].set(zone);
+                rr2.set(zone);
+                f.setColor(SURFACE);
+                c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
+                f.setColor(TXT);
+                f.setTypeface(police);
+                f.setTextSize(10.5f * dp);
+                float lt = f.measureText(titres[ligne][i]);
+                c.drawText(titres[ligne][i], zone.centerX() - lt / 2f,
+                        zone.centerY() + 4 * dp, f);
+            }
+        }
+
+        RectF bureau = new RectF(rr.left + 5 * dp, rr.top + 12 * dp + 92 * dp,
+                rr.right - 5 * dp, rr.top + 12 * dp + 128 * dp);
+        zoneBureau.set(bureau);
+        rr2.set(bureau);
+        f.setColor(0x224B84F7);
+        c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
+        f.setColor(TXT);
+        f.setTypeface(policeGras);
+        f.setTextSize(11 * dp);
+        String t = "显示桌面（Win+D）";
+        float lt = f.measureText(t);
+        c.drawText(t, bureau.centerX() - lt / 2f, bureau.centerY() + 4 * dp, f);
+
+        RectF maj = new RectF(rr.left + 5 * dp, bureau.bottom + 8 * dp,
+                rr.right - 5 * dp, bureau.bottom + 44 * dp);
+        zoneMaj.set(maj);
+        rr2.set(maj);
+        f.setColor(SURFACE);
+        c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
+        f.setColor(TXT);
+        f.setTypeface(policeGras);
+        f.setTextSize(11 * dp);
+        String tm = "检查更新 · v" + MiseAJour.VERSION;
+        float lm = f.measureText(tm);
+        c.drawText(tm, maj.centerX() - lm / 2f, maj.centerY() + 4 * dp, f);
+    }
+
+    private void ecranCalibrage(Canvas c, float W, float H) {
+        c.drawColor(0xFF05070A);
+
+        long battement = System.currentTimeMillis() - calibrageBattement;
+        float pulsation = 1f + 0.045f * (float) Math.sin(battement / 320.0);
+
+        String[] titres = {"屏幕中心", "屏幕左边", "屏幕右边", "屏幕上边", "屏幕下边"};
+        int etape = Math.min(etapeCalibrage, CALIBRAGE_ETAPES - 1);
+
+        f.setTypeface(policeGras);
+        f.setColor(TXT);
+        f.setTextSize(18 * dp);
+        String titre = "瞄准" + titres[etape];
+        float lt = f.measureText(titre);
+        c.drawText(titre, W / 2f - lt / 2f, H * 0.26f, f);
+
+        f.setTypeface(police);
+        f.setColor(TXT_DOUX);
+        f.setTextSize(11.5f * dp);
+        String[] aides = axe == Air.AXE_HAUT
+                ? new String[]{
+                        "像拿激光笔：手机顶部指着屏幕正中间",
+                        "握法别变，只把手机顶部转向屏幕最左边",
+                        "再转向屏幕最右边",
+                        "把手机顶部抬向屏幕最上边",
+                        "再压向屏幕最下边",
+                }
+                : new String[]{
+                        "竖着拿起手机，手机背面对准屏幕正中间",
+                        "保持姿势不动，只把手机转向屏幕最左边",
+                        "再转向屏幕最右边",
+                        "转向屏幕最上边",
+                        "转向屏幕最下边",
+                };
+        String aide = couper(aides[etape], W - 70 * dp, 11.5f * dp);
+        float la = f.measureText(aide);
+        c.drawText(aide, W / 2f - la / 2f, H * 0.26f + 26 * dp, f);
+
+        float r = 56 * dp * pulsation;
+        float cx = W / 2f;
+        float cy = H * 0.52f;
+        zoneCalibrage.set(cx - r, cy - r, cx + r, cy + r);
+        f.setShader(new android.graphics.RadialGradient(cx, cy, r * 1.6f,
+                new int[]{0x554B84F7, 0x00000000}, new float[]{0f, 1f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, r * 1.6f, f);
+        f.setShader(null);
+        f.setColor(0x2A4B84F7);
+        c.drawCircle(cx, cy, r, f);
+        trait.setColor(0x884B84F7);
+        c.drawCircle(cx, cy, r, trait);
+        f.setColor(BLEU);
+        c.drawCircle(cx, cy - 30 * dp, 8 * dp, f);
+
+        f.setTypeface(police);
+        f.setColor(TXT);
+        f.setTextSize(12 * dp);
+        String action = "对准了，点这里";
+        float lact = f.measureText(action);
+        c.drawText(action, cx - lact / 2f, cy + 6 * dp, f);
+
+        f.setColor(TXT_DOUX);
+        f.setTextSize(10.5f * dp);
+        String compte = "第 " + (etape + 1) + " / " + CALIBRAGE_ETAPES + " 步";
+        float lc = f.measureText(compte);
+        c.drawText(compte, W / 2f - lc / 2f, H * 0.74f, f);
+
+        // Retour en direct : on voit tout de suite si le telephone repond.
+        f.setTextSize(10 * dp);
+        f.setColor(0xFF5E8BE8);
+        String direct;
+        if (etape == 0) {
+            direct = axe == Air.AXE_HAUT
+                    ? "用手机顶部（听筒那一边）对准屏幕"
+                    : "手机竖起来、背面对准屏幕";
+        } else {
+            direct = String.format("相对中心 左右 %.1f° · 上下 %.1f°",
+                    deltaAngle(air.lacet() - lacet0),
+                    air.tangage() - tangage0);
+        }
+        float ld = f.measureText(direct);
+        c.drawText(direct, W / 2f - ld / 2f, cy + r + 30 * dp, f);
+
+        float largeur = W * 0.44f;
+        float gx = (W - largeur) / 2f;
+        for (int i = 0; i < CALIBRAGE_ETAPES; i++) {
+            f.setColor(i <= etapeCalibrage ? BLEU : SURFACE2);
+            c.drawCircle(gx + i * (largeur / (CALIBRAGE_ETAPES - 1f)), H * 0.765f,
+                    3.5f * dp, f);
+        }
+
+        f.setColor(TXT_DOUX);
+        f.setTextSize(10 * dp);
+        String sortie = messageCalibrage.isEmpty()
+                ? "点哪里都不会退出；想放弃就按返回键"
+                : messageCalibrage;
+        sortie = couper(sortie, W - 50 * dp, 10 * dp);
+        float ls = f.measureText(sortie);
+        f.setColor(messageCalibrage.isEmpty() ? TXT_DOUX : ORANGE);
+        c.drawText(sortie, W / 2f - ls / 2f, H * 0.84f, f);
+    }
+
+    // ------------------------------------------------------------- gestes
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        float x = e.getX();
+        float y = e.getY();
+        int action = e.getActionMasked();
+
+        if (calibrage) {
+            if (action == MotionEvent.ACTION_UP && zoneCalibrage.contains(x, y)) {
+                prendrePoint();
+            }
+            return true;
+        }
+
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                if (zoneEtat.contains(x, y)) {
+                    vibration(12);
+                    if (demandeConnexion != null) {
+                        demandeConnexion.run();
+                    }
+                    return true;
+                }
+                if (zoneMode[0].contains(x, y)) {
+                    changerMode(MODE_AIR);
+                    return true;
+                }
+                if (zoneMode[1].contains(x, y)) {
+                    changerMode(MODE_PAD);
+                    return true;
+                }
+                if (mode == MODE_AIR && zoneAxe.contains(x, y)) {
+                    basculerAxe();
+                    return true;
+                }
+                if (mode == MODE_AIR && zoneRecalibrer.contains(x, y)) {
+                    demarrerCalibrage();
+                    return true;
+                }
+                if (connecte && calibre && zoneSensMoins.contains(x, y)) {
+                    changerSensibilite(-0.05f);
+                    return true;
+                }
+                if (connecte && calibre && zoneSensPlus.contains(x, y)) {
+                    changerSensibilite(0.05f);
+                    return true;
+                }
+                if (plusOuvert) {
+                    if (zoneBureau.contains(x, y)) {
+                        vibration(12);
+                        reseau.touche(0xFFFF);
+                        return true;
+                    }
+                    if (zoneMaj.contains(x, y)) {
+                        vibration(10);
+                        plusOuvert = false;
+                        if (demandeMaj != null) {
+                            demandeMaj.run();
+                        }
+                        invalidate();
+                        return true;
+                    }
+                    for (int ligne = 0; ligne < 2; ligne++) {
+                        for (int i = 0; i < 5; i++) {
+                            if (zoneTouches[ligne][i].contains(x, y)) {
+                                vibration(10);
+                                codesTouches = ligne;
+                                reseau.touche(touches[ligne][i]);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if (zoneGauche.contains(x, y)) {
+                    vibration(12);
+                    reseau.clic(1, 1);
+                    return true;
+                }
+                if (zoneDroite.contains(x, y)) {
+                    vibration(12);
+                    reseau.clic(2, 1);
+                    return true;
+                }
+                if (zoneMolette.contains(x, y)) {
+                    vibration(10);
+                    reseau.molette(y < zoneMolette.centerY() ? 120 : -120, 0);
+                    return true;
+                }
+                if (zonePlus.contains(x, y)) {
+                    vibration(10);
+                    plusOuvert = !plusOuvert;
+                    invalidate();
+                    return true;
+                }
+                if (zonePad.contains(x, y)) {
+                    if (mode == MODE_AIR) {
+                        vibration(12);
+                        reseau.clic(1, 1);
+                        return true;
+                    }
+                    doigtX = x;
+                    doigtY = y;
+                    doigtPose = true;
+                    doigtDebut = System.currentTimeMillis();
+                    cumulX = 0;
+                    cumulY = 0;
+                    pincementY = 0;
+                    invalidate();
+                    return true;
+                }
+                plusOuvert = false;
+                return true;
+
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (e.getPointerCount() >= 2) {
+                    pincementY = (e.getY(0) + e.getY(1)) / 2f;
+                }
+                return true;
+
+            case MotionEvent.ACTION_MOVE:
+                if (mode == MODE_PAD && doigtPose && e.getPointerCount() >= 2) {
+                    float moyenne = (e.getY(0) + e.getY(1)) / 2f;
+                    if (pincementY == 0) {
+                        pincementY = moyenne;
+                        return true;
+                    }
+                    float ecart = moyenne - pincementY;
+                    if (Math.abs(ecart) > 8 * dp) {
+                        reseau.molette(ecart > 0 ? -120 : 120, 0);
+                        pincementY = moyenne;
+                    }
+                    return true;
+                }
+                if (mode == MODE_PAD && doigtPose && zonePad.contains(x, y)) {
+                    float dx = x - doigtX;
+                    float dy = y - doigtY;
+                    cumulX += Math.abs(dx);
+                    cumulY += Math.abs(dy);
+                    if (dx != 0 || dy != 0) {
+                        reseau.deplacement(Math.round(dx * 2.2f), Math.round(dy * 2.2f));
+                    }
+                    doigtX = x;
+                    doigtY = y;
+                    postInvalidateOnAnimation();
+                }
+                return true;
+
+            case MotionEvent.ACTION_POINTER_UP:
+                if (doigtPose && e.getPointerCount() >= 2) {
+                    pincementY = 0;
+                }
+                return true;
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (mode == MODE_PAD && doigtPose) {
+                    boolean tape = e.getEventTime() - doigtDebut < 230
+                            && cumulX < 9 * dp && cumulY < 9 * dp;
+                    if (tape) {
+                        vibration(12);
+                        reseau.clic(1, 1);
+                    }
+                    doigtPose = false;
+                    pincementY = 0;
+                    invalidate();
+                }
+                return true;
+
+            default:
+                return true;
+        }
+    }
+
+    private final int[][] touches = {
+            {0x74, 0x27, 0x25, 0x1B, 0x42},
+            {0xAF, 0xAE, 0xAD, 0xB3, 0xB0},
+    };
+    private int codesTouches;
+
+    private void basculerAxe() {
+        axe = axe == Air.AXE_HAUT ? Air.AXE_ARRIERE : Air.AXE_HAUT;
+        air.setAxe(axe);
+        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .edit().putInt("axe", axe).apply();
+        calibre = false;
+        vibration(12);
+        invalidate();
+    }
+
+    private void changerSensibilite(float pas) {
+        sensibilite = Math.max(0.30f, Math.min(2.00f, sensibilite + pas));
+        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .edit().putFloat("sensibilite", sensibilite).apply();
+        vibration(8);
+        invalidate();
+    }
+
+    private void changerMode(int nouveau) {
+        if (mode == nouveau) {
+            plusOuvert = false;
+            invalidate();
+            return;
+        }
+        mode = nouveau;
+        calibre = false;
+        plusOuvert = false;
+        if (mode == MODE_AIR) {
+            air.demarrer();
+            if (sansGyro) {
+                messageEtat = "";
+            }
+        } else {
+            air.arreter();
+        }
+        vibration(12);
+        invalidate();
+    }
+
+    private void demarrerCalibrage() {
+        if (sansGyro) {
+            vibration(30);
+            return;
+        }
+        calibrage = true;
+        etapeCalibrage = 0;
+        calibre = false;
+        messageCalibrage = "";
+        synchronized (historique) {
+            historique.clear();
+        }
+        calibrageBattement = System.currentTimeMillis();
+        air.demarrer();
+        invalidate();
+    }
+
+    public void abandonnerCalibrage() {
+        calibrage = false;
+        invalidate();
+    }
+
+    /**
+     * On enregistre la moyenne des dernieres mesures, pas l'instant du tap : le doigt qui
+     * touche l'ecran fait bouger le telephone de un ou deux degres, et cette secousse
+     * faussait toute la calibration.
+     */
+    private void prendrePoint() {
+        float lacet = air.lacet();
+        float tangage = air.tangage();
+        float[][] copie;
+        synchronized (historique) {
+            copie = historique.toArray(new float[historique.size()][]);
+        }
+        if (copie.length >= 6) {
+            double sommeLacet = 0;
+            double sommeTangage = 0;
+            int debut = Math.max(0, copie.length - 15);
+            int compte = 0;
+            for (int i = debut; i < copie.length; i++) {
+                sommeLacet += copie[i][0];
+                sommeTangage += copie[i][1];
+                compte++;
+            }
+            if (compte > 0) {
+                lacet = (float) (sommeLacet / compte);
+                tangage = (float) (sommeTangage / compte);
+            }
+        }
+
+        if (etapeCalibrage == 0 && air.horizontal() < 0.5f) {
+            messageCalibrage = axe == Air.AXE_HAUT
+                    ? "手机立得太直了：把顶部压向屏幕方向"
+                    : "手机平着拿了：竖起来、背面对准屏幕";
+            vibration(30);
+            invalidate();
+            return;
+        }
+
+        lacets[etapeCalibrage] = lacet;
+        tangages[etapeCalibrage] = tangage;
+        etapeCalibrage++;
+        messageCalibrage = "";
+        vibration(14);
+        if (etapeCalibrage >= CALIBRAGE_ETAPES) {
+            terminerCalibrage();
+        }
+        invalidate();
+    }
+
+    private void terminerCalibrage() {
+        lacet0 = lacets[0];
+        tangage0 = tangages[0];
+        float gauche = Math.abs(deltaAngle(lacets[1] - lacet0));
+        float droite = Math.abs(deltaAngle(lacets[2] - lacet0));
+        float haut = Math.abs(tangages[3] - tangage0);
+        float bas = Math.abs(tangages[4] - tangage0);
+
+        // Trop petit = l'utilisateur n'a pas vraiment tourne le telephone. Accepter ces
+        // valeurs rend le curseur hypersensible : on refuse et on explique.
+        if (gauche < 5f || droite < 5f || haut < 4f || bas < 4f) {
+            etapeCalibrage = 0;
+            messageCalibrage = String.format(
+                    "范围太小（左右 %.0f°/%.0f°，上下 %.0f°/%.0f°）——每一步都要真的把手机转到屏幕边缘",
+                    gauche, droite, haut, bas);
+            vibration(60);
+            invalidate();
+            return;
+        }
+
+        porteeG = gauche;
+        porteeD = droite;
+        porteeHt = haut;
+        porteeBs = bas;
+        calibrage = false;
+        calibre = true;
+        viseeX = 0.5f;
+        viseeY = 0.5f;
+        dernierX = -1;
+        vibration(26);
+        reseau.position(32768, 32768);
+        invalidate();
+    }
+
+    private void vibration(int ms) {
+        try {
+            if (vibreur != null && vibreur.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vibreur.vibrate(android.os.VibrationEffect.createOneShot(ms, 90));
+                } else {
+                    vibreur.vibrate(ms);
+                }
+            }
+        } catch (RuntimeException ignore) {
+            // pas de vibreur utilisable : sans importance
+        }
+    }
+
+    private String couper(String texte, float largeur, float taille) {
+        f.setTextSize(taille);
+        if (f.measureText(texte) <= largeur) {
+            return texte;
+        }
+        String t = texte;
+        while (t.length() > 1 && f.measureText(t + "…") > largeur) {
+            t = t.substring(0, t.length() - 1);
+        }
+        return t + "…";
+    }
+}

@@ -1,0 +1,9 @@
+code.txt
+build/
+out/
+dist/
+*.jks
+*.idsig
+serveur.log
+serveur.err
+__pycache__/
