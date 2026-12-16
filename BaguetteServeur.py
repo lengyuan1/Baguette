@@ -28,6 +28,7 @@ import time
 
 # ------------------------------------------------------------------ paquets
 MAGIC = 0x57
+TRACE = bool(os.environ.get("BAGUETTE_TRACE"))
 T_MOVE_REL = 1
 T_MOVE_ABS = 2
 T_CLICK = 3
@@ -185,6 +186,11 @@ class Serveur:
         self.autorise = None          # ip du telephone apparie
         self.derniere = 0.0
         self.verrou = threading.Lock()
+        # Cible envoyee par le telephone. Le telephone n'emet qu'a 50-100 Hz et le Wi-Fi
+        # livre par paquets irreguliers : si on posait le curseur directement a chaque
+        # paquet, la souris avancerait par bonds. On garde donc la cible et un fil de
+        # poursuite la rejoint a 250 Hz (voir _poursuivre).
+        self.cible = None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -249,7 +255,44 @@ class Serveur:
         print("")
 
     # -------------------------------------------------- boucle
+    def _poursuivre(self):
+        """Fil de lissage : rejoint la cible en ~4 tranches de 4 ms (16 ms au total).
+
+        Le telephone envoie sa visee vers 50-100 Hz, avec la gigue du Wi-Fi. Poser le
+        curseur d'un coup a chaque paquet donne une souris qui avance par a-coups. Ici le
+        curseur avance de 63 % du reste toutes les 4 ms : le mouvement est continu, et la
+        cible est atteinte en 16 ms, donc l'allonge ressentie reste nulle.
+        """
+        while True:
+            cible = self.cible
+            if cible is None:
+                time.sleep(0.004)
+                continue
+            x, y = position()
+            dx = cible[0] - x
+            dy = cible[1] - y
+            if abs(dx) <= 1 and abs(dy) <= 1:
+                # Arrive : on lache, sinon le fil ramenerait le curseur si l'utilisateur
+                # prend la vraie souris.
+                with self.verrou:
+                    self.cible = None
+                continue
+            pas = 0.63
+            nx = x + dx * pas
+            ny = y + dy * pas
+            if abs(dx) < 3:
+                nx = cible[0]
+            if abs(dy) < 3:
+                ny = cible[1]
+            placer(int(round(nx)), int(round(ny)))
+            if TRACE:
+                print("  trace cible=%s pos=(%d,%d) -> (%d,%d)" % (cible, x, y, round(nx), round(ny)))
+            time.sleep(0.004)
+
     def servir(self):
+        fil = threading.Thread(target=self._poursuivre)
+        fil.daemon = True
+        fil.start()
         while True:
             try:
                 data, addr = self.sock.recvfrom(256)
@@ -300,13 +343,23 @@ class Serveur:
         try:
             if kind == T_MOVE_REL and len(charge) >= 4:
                 dx, dy = struct.unpack("<hh", charge[:4])
+                with self.verrou:
+                    self.cible = None      # mode relatif : pas de cible a poursuivre
                 deplacer(int(dx), int(dy))
             elif kind == T_MOVE_ABS and len(charge) >= 4:
                 nx, ny = struct.unpack("<HH", charge[:4])
                 left, top, largeur, hauteur = ecran()
-                placer(left + int(nx / 65535.0 * (largeur - 1)),
-                       top + int(ny / 65535.0 * (hauteur - 1)))
+                with self.verrou:
+                    self.cible = (left + int(nx / 65535.0 * (largeur - 1)),
+                                  top + int(ny / 65535.0 * (hauteur - 1)))
             elif kind == T_CLICK and len(charge) >= 2:
+                # Le clic doit tomber la ou le telephone visait : on rejoint la cible
+                # d'abord, sinon on cliquerait pendant que le curseur rattrape son retard.
+                with self.verrou:
+                    cible = self.cible
+                    self.cible = None
+                if cible is not None:
+                    placer(cible[0], cible[1])
                 clic(charge[0], charge[1])
             elif kind == T_SCROLL and len(charge) >= 4:
                 dy, dx = struct.unpack("<hh", charge[:4])

@@ -317,22 +317,24 @@ public class VueBaguette extends View {
                 return;
             }
             long ecoule = maintenant - geleDepuis;
-            if (ecoule < 180) {
+            // 110 ms : le temps que la secousse du doigt retombe. Plus court, on repart
+            // pendant que le telephone tremble encore ; plus long, la souris "colle".
+            if (ecoule < 110) {
                 return;
             }
             float retourLacet = Math.abs(deltaAngle(lacet - lacetGele));
             float retourTangage = Math.abs(tangage - tangageGele);
-            if (retourLacet <= 0.30f && retourTangage <= 0.30f) {
+            if (retourLacet <= 0.45f && retourTangage <= 0.45f) {
                 if (stableDepuis == 0) {
                     stableDepuis = maintenant;
                 }
             } else {
                 stableDepuis = 0;
             }
-            boolean revenu = stableDepuis != 0 && maintenant - stableDepuis >= 30;
-            // Au-dela de 0,7 s on reprend quand meme : la main a pu changer de position,
-            // mais on recale l'origine pour que le curseur ne saute pas d'un coup.
-            if (!revenu && ecoule < 700) {
+            boolean revenu = stableDepuis != 0 && maintenant - stableDepuis >= 20;
+            // Plafond a 200 ms : passe ce delai on repart quoi qu'il arrive. Le residuel
+            // est absorbe en douceur par la rampe, donc il n'y a plus de raison d'attendre.
+            if (!revenu && ecoule < 200) {
                 return;
             }
             gele = false;
@@ -1113,11 +1115,11 @@ public class VueBaguette extends View {
     /**
      * Un clic = on renvoie d'abord la position gelee, puis le clic. Le serveur applique
      * dans l'ordre, donc le clic tombe pile sur le curseur affiche. L'anti-rebond de
-     * 150 ms evite les doubles clics quand le doigt rebondit.
+     * 90 ms evite les doubles clics quand le doigt rebondit, sans bloquer le double-clic.
      */
     private void cliquer(int bouton) {
         long maintenant = System.currentTimeMillis();
-        if (maintenant - dernierClic < 150) {
+        if (maintenant - dernierClic < 90) {
             return;
         }
         dernierClic = maintenant;

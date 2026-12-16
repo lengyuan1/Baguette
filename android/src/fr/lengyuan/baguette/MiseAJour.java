@@ -27,7 +27,7 @@ import java.net.URL;
 public final class MiseAJour {
 
     /** Version de cette compilation. A garder alignee avec AndroidManifest.xml. */
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.2.1";
 
     private static final String DEPOT = "lengyuan1/Baguette";
     private static final String API = "https://api.github.com/repos/" + DEPOT + "/releases/latest";
