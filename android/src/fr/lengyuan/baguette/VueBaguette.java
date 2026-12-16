@@ -57,6 +57,7 @@ public class VueBaguette extends View {
     private final RectF zoneAxe = new RectF();
     private final RectF zoneSensMoins = new RectF();
     private final RectF zoneSensPlus = new RectF();
+    private final RectF[] zoneNudge = {new RectF(), new RectF(), new RectF(), new RectF()};
     private final RectF zoneCalibrage = new RectF();
     private final RectF zoneBureau = new RectF();
     private final RectF zoneMaj = new RectF();
@@ -105,6 +106,20 @@ public class VueBaguette extends View {
     private float cumulX, cumulY;
     private float pincementY;
 
+    // --- le clic ne doit pas deplacer le curseur ---
+    /** Visee gelee : le doigt touche l'ecran, on ne bouge plus le curseur. */
+    private volatile boolean gele;
+    private volatile boolean doigtLeve;
+    private long geleDepuis;
+    private long stableDepuis;
+    private float lacetGele;
+    private float tangageGele;
+    private long dernierClic;
+
+    /** Decalage de finesse, en fraction d'ecran, pour corriger la parallaxe. */
+    private volatile float decalageX;
+    private volatile float decalageY;
+
     private Runnable demandeConnexion;
 
     public VueBaguette(Context contexte) {
@@ -118,6 +133,10 @@ public class VueBaguette extends View {
         air.setAxe(axe);
         sensibilite = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
                 .getFloat("sensibilite", 0.85f);
+        decalageX = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("decalageX", 0f);
+        decalageY = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .getFloat("decalageY", 0f);
         try {
             police = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Regular.ttf");
             policeGras = Typeface.createFromAsset(contexte.getAssets(), "fonts/Roboto-Bold.ttf");
@@ -271,11 +290,46 @@ public class VueBaguette extends View {
         }
         dernierLacetBrut = lacet;
         dernierTangageBrut = tangage;
+
+        // Visee gelee : le doigt est pose (ou vient de l'etre). On ne bouge plus rien tant
+        // que le telephone n'est pas revenu a son orientation d'avant le tap, sinon le clic
+        // atterrit a cote et le curseur "part" a chaque contact.
+        if (gele) {
+            long maintenant = System.currentTimeMillis();
+            if (!doigtLeve) {
+                return;
+            }
+            long ecoule = maintenant - geleDepuis;
+            if (ecoule < 180) {
+                return;
+            }
+            float retourLacet = Math.abs(deltaAngle(lacet - lacetGele));
+            float retourTangage = Math.abs(tangage - tangageGele);
+            if (retourLacet <= 0.30f && retourTangage <= 0.30f) {
+                if (stableDepuis == 0) {
+                    stableDepuis = maintenant;
+                }
+            } else {
+                stableDepuis = 0;
+            }
+            boolean revenu = stableDepuis != 0 && maintenant - stableDepuis >= 30;
+            // Au-dela de 0,7 s on reprend quand meme : la main a pu changer de position,
+            // mais on recale l'origine pour que le curseur ne saute pas d'un coup.
+            if (!revenu && ecoule < 700) {
+                return;
+            }
+            gele = false;
+            stableDepuis = 0;
+            // On ne recale pas l'origine : si la main a vraiment bouge, le curseur doit
+            // suivre. Le cas normal (le telephone revient a moins de 0,3 deg) ne deplace
+            // donc le curseur que de quelques pixels.
+        }
+
         float dx = deltaAngle(lacet - lacet0);
         float dy = deltaAngle(tangage - tangage0);
         // Zone morte minuscule : juste de quoi ignorer le tremblement du capteur au repos.
-        dx = horsZone(dx, 0.08f);
-        dy = horsZone(dy, 0.08f);
+        dx = horsZone(dx, 0.02f);
+        dy = horsZone(dy, 0.02f);
 
         // Projection gnomonique : on convertit l'angle en tangente, comme un vrai rayon
         // qui touche l'ecran. Les cotes gauche/droite et haut/bas sont mesures separement,
@@ -283,14 +337,14 @@ public class VueBaguette extends View {
         float ux = tangenteRapport(dx, dx >= 0 ? porteeD : porteeG);
         float uy = tangenteRapport(dy, dy >= 0 ? porteeHt : porteeBs);
 
-        float nx = 0.5f + 0.5f * ux * sensibilite;
-        float ny = 0.5f - 0.5f * uy * sensibilite;
+        float nx = 0.5f + 0.5f * ux * sensibilite + decalageX;
+        float ny = 0.5f - 0.5f * uy * sensibilite + decalageY;
         nx = Math.max(0f, Math.min(1f, nx));
         ny = Math.max(0f, Math.min(1f, ny));
         // Lissage adaptatif : un grand mouvement passe direct (sinon on "traine"), une
-        // petite correction est legerement lissee pour ne pas trembler.
+        // petite correction est a peine lissee (0,95) pour rester pile sous le doigt.
         float ecart = Math.max(Math.abs(nx - viseeX), Math.abs(ny - viseeY));
-        float melange = ecart > 0.02f ? 1f : 0.80f;
+        float melange = ecart > 0.02f ? 1f : 0.95f;
         viseeX += (nx - viseeX) * melange;
         viseeY += (ny - viseeY) * melange;
 
@@ -299,8 +353,8 @@ public class VueBaguette extends View {
             return;
         }
         dernierEnvoi = maintenant;
-        if (dernierX >= 0 && Math.abs(viseeX - dernierX) < 0.0006f
-                && Math.abs(viseeY - dernierY) < 0.0006f) {
+        if (dernierX >= 0 && Math.abs(viseeX - dernierX) < 0.0003f
+                && Math.abs(viseeY - dernierY) < 0.0003f) {
             return;
         }
         dernierX = viseeX;
@@ -579,6 +633,34 @@ public class VueBaguette extends View {
         f.setTextSize(15 * dp);
         String valeur = String.format("%.2f×", sensibilite);
         c.drawText(valeur, zoneSensMoins.right + 10 * dp, haut + 34 * dp, f);
+
+        // Ligne de micro-reglage : corrige le decalage residuel (parallaxe oeil/telephone).
+        float hn = 28 * dp;
+        float hautN = haut - 8 * dp - hn;
+        float ln = 40 * dp;
+        for (int i = 0; i < 4; i++) {
+            float bx = gauche + i * (ln + 6 * dp);
+            zoneNudge[i].set(bx, hautN, bx + ln, hautN + hn);
+            rr.set(zoneNudge[i]);
+            f.setShader(null);
+            f.setColor(SURFACE2);
+            c.drawRoundRect(rr, 8 * dp, 8 * dp, f);
+            trait.setColor(BORD);
+            c.drawRoundRect(rr, 8 * dp, 8 * dp, trait);
+            f.setColor(TXT);
+            f.setTypeface(policeGras);
+            f.setTextSize(13 * dp);
+            String signe = i == 0 ? "←" : i == 1 ? "→" : i == 2 ? "↑" : "↓";
+            float ls = f.measureText(signe);
+            c.drawText(signe, zoneNudge[i].centerX() - ls / 2f,
+                    zoneNudge[i].centerY() + 4.5f * dp, f);
+        }
+
+        f.setColor(TXT_DOUX);
+        f.setTypeface(police);
+        f.setTextSize(10.5f * dp);
+        String t2 = String.format("微调 %+.1f%% / %+.1f%%", decalageX * 100f, decalageY * 100f);
+        c.drawText(t2, gauche + 4 * (ln + 6 * dp) + 10 * dp, hautN + 18 * dp, f);
     }
 
     private void dessinerPave(Canvas c) {
@@ -805,6 +887,15 @@ public class VueBaguette extends View {
 
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                // Toucher le telephone le fait tourner de 1 a 3 degres : on gele la visee
+                // AVANT tout clic, pour que le clic tombe exactement la ou etait le curseur.
+                if (mode == MODE_AIR && connecte && calibre && !gele) {
+                    gele = true;
+                    doigtLeve = false;
+                    stableDepuis = 0;
+                    lacetGele = air.lacet();
+                    tangageGele = air.tangage();
+                }
                 if (zoneEtat.contains(x, y)) {
                     vibration(12);
                     if (demandeConnexion != null) {
@@ -836,6 +927,14 @@ public class VueBaguette extends View {
                     changerSensibilite(0.05f);
                     return true;
                 }
+                if (connecte && calibre) {
+                    for (int i = 0; i < 4; i++) {
+                        if (zoneNudge[i].contains(x, y)) {
+                            nudge(i);
+                            return true;
+                        }
+                    }
+                }
                 if (plusOuvert) {
                     if (zoneBureau.contains(x, y)) {
                         vibration(12);
@@ -863,13 +962,11 @@ public class VueBaguette extends View {
                     }
                 }
                 if (zoneGauche.contains(x, y)) {
-                    vibration(12);
-                    reseau.clic(1, 1);
+                    cliquer(1);
                     return true;
                 }
                 if (zoneDroite.contains(x, y)) {
-                    vibration(12);
-                    reseau.clic(2, 1);
+                    cliquer(2);
                     return true;
                 }
                 if (zoneMolette.contains(x, y)) {
@@ -885,8 +982,7 @@ public class VueBaguette extends View {
                 }
                 if (zonePad.contains(x, y)) {
                     if (mode == MODE_AIR) {
-                        vibration(12);
-                        reseau.clic(1, 1);
+                        cliquer(1);
                         return true;
                     }
                     doigtX = x;
@@ -944,12 +1040,17 @@ public class VueBaguette extends View {
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                if (mode == MODE_AIR && gele) {
+                    doigtLeve = true;
+                    geleDepuis = System.currentTimeMillis();
+                    stableDepuis = 0;
+                    return true;
+                }
                 if (mode == MODE_PAD && doigtPose) {
                     boolean tape = e.getEventTime() - doigtDebut < 230
                             && cumulX < 9 * dp && cumulY < 9 * dp;
                     if (tape) {
-                        vibration(12);
-                        reseau.clic(1, 1);
+                        cliquer(1);
                     }
                     doigtPose = false;
                     pincementY = 0;
@@ -967,6 +1068,44 @@ public class VueBaguette extends View {
             {0xAF, 0xAE, 0xAD, 0xB3, 0xB0},
     };
     private int codesTouches;
+
+    /**
+     * Un clic = on renvoie d'abord la position gelee, puis le clic. Le serveur applique
+     * dans l'ordre, donc le clic tombe pile sur le curseur affiche. L'anti-rebond de
+     * 150 ms evite les doubles clics quand le doigt rebondit.
+     */
+    private void cliquer(int bouton) {
+        long maintenant = System.currentTimeMillis();
+        if (maintenant - dernierClic < 150) {
+            return;
+        }
+        dernierClic = maintenant;
+        vibration(bouton == 1 ? 12 : 10);
+        if (mode == MODE_AIR && connecte && calibre) {
+            reseau.position((int) (viseeX * 65535), (int) (viseeY * 65535));
+        }
+        reseau.clic(bouton, 1);
+    }
+
+    /** Micro-reglage du pointage, pas de 0,4 % de l'ecran, butee a 4 %. */
+    private void nudge(int direction) {
+        float pas = 0.004f;
+        if (direction == 0) {
+            decalageX -= pas;
+        } else if (direction == 1) {
+            decalageX += pas;
+        } else if (direction == 2) {
+            decalageY -= pas;
+        } else {
+            decalageY += pas;
+        }
+        decalageX = Math.max(-0.04f, Math.min(0.04f, decalageX));
+        decalageY = Math.max(-0.04f, Math.min(0.04f, decalageY));
+        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                .edit().putFloat("decalageX", decalageX).putFloat("decalageY", decalageY).apply();
+        vibration(6);
+        invalidate();
+    }
 
     private void basculerAxe() {
         axe = axe == Air.AXE_HAUT ? Air.AXE_ARRIERE : Air.AXE_HAUT;

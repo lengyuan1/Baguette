@@ -86,6 +86,14 @@ public class Air implements SensorEventListener {
         fil = new HandlerThread("baguette-capteur");
         fil.start();
         filMessages = new Handler(fil.getLooper());
+        // Priorite d'affichage : le systeme livre les mesures avant les taches de fond.
+        filMessages.post(new Runnable() {
+            @Override
+            public void run() {
+                android.os.Process.setThreadPriority(
+                        android.os.Process.THREAD_PRIORITY_DISPLAY);
+            }
+        });
         int periode = 10000; // 100 Hz : deux fois plus reactif que SENSOR_DELAY_GAME
         if (capteur.getMinDelay() > periode) {
             periode = capteur.getMinDelay();

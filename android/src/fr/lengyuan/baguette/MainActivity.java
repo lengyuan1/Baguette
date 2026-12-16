@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         vue = new VueBaguette(this);
+        verrouillerWifi();
         vue.surDemandeConnexion(new Runnable() {
             @Override
             public void run() {
@@ -87,6 +88,27 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------- mise a jour
+
+    private android.net.wifi.WifiManager.WifiLock verrouWifi;
+
+    /**
+     * Empeche le Wi-Fi de passer en economie d'energie pendant l'utilisation : sans ca le
+     * systeme endort la radio entre deux paquets et le curseur avance par a-coups.
+     */
+    private void verrouillerWifi() {
+        try {
+            android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager)
+                    getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                verrouWifi = wifi.createWifiLock(
+                        android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "baguette:visee");
+                verrouWifi.setReferenceCounted(false);
+                verrouWifi.acquire();
+            }
+        } catch (RuntimeException ignore) {
+            // sans verrou on marche quand meme, juste un peu moins regulier
+        }
+    }
 
     private boolean majEnCours;
     private String majEnAttente;
@@ -226,6 +248,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (verrouWifi != null && verrouWifi.isHeld()) {
+            verrouWifi.release();
+        }
         if (vue != null) {
             vue.reseau().quitter();
             vue.reseau().arreter();
