@@ -7,3 +7,5 @@ dist/
 serveur.log
 serveur.err
 __pycache__/
+outils/capture.log
+outils/capture.err
