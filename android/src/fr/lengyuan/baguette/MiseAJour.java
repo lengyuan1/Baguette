@@ -1,18 +1,17 @@
 package fr.lengyuan.baguette;
 
 import android.app.Activity;
-import android.app.DownloadManager;
-import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -161,74 +160,99 @@ public final class MiseAJour {
     }
 
     /** Telecharge l'APK puis ouvre le programme d'installation. */
-    public static void installer(final Activity activite, String url) {
-        final DownloadManager gestionnaire =
-                (DownloadManager) activite.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (gestionnaire == null) {
-            return;
-        }
-        DownloadManager.Request demande;
-        try {
-            demande = new DownloadManager.Request(Uri.parse(url));
-        } catch (Exception e) {
-            return;
-        }
-        demande.setTitle("Baguette");
-        demande.setDescription("正在下载更新");
-        demande.setMimeType("application/vnd.android.package-archive");
-        demande.setNotificationVisibility(
-                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-        demande.setDestinationInExternalFilesDir(activite,
-                Environment.DIRECTORY_DOWNLOADS, "Baguette-maj.apk");
-        final long identifiant;
-        try {
-            identifiant = gestionnaire.enqueue(demande);
-        } catch (Exception e) {
-            return;
-        }
-
+    public static void installer(final Activity activite, final String url) {
+        final Handler fil = new Handler(Looper.getMainLooper());
+        Toast.makeText(activite, "正在下载更新…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
             public void run() {
-                long limite = System.currentTimeMillis() + 180000L;
-                while (System.currentTimeMillis() < limite) {
+                final File cible = new File(activite.getCacheDir(), "Baguette-maj.apk");
+                String motif = "?";
+                // Deux essais : un Wi-Fi qui hoquette ne doit pas faire echouer la mise a jour.
+                for (int essai = 0; essai < 2; essai++) {
                     try {
-                        Thread.sleep(400);
-                    } catch (InterruptedException stop) {
-                        return;
-                    }
-                    Cursor c = gestionnaire.query(
-                            new DownloadManager.Query().setFilterById(identifiant));
-                    if (c == null) {
-                        continue;
-                    }
-                    int etat = -1;
-                    try {
-                        if (c.moveToFirst()) {
-                            etat = c.getInt(c.getColumnIndex(
-                                    DownloadManager.COLUMN_STATUS));
+                        telecharger(url, cible);
+                        motif = null;
+                        break;
+                    } catch (Exception e) {
+                        motif = e.getClass().getSimpleName();
+                        if (e.getMessage() != null) {
+                            motif += " " + e.getMessage();
                         }
-                    } finally {
-                        c.close();
-                    }
-                    if (etat == DownloadManager.STATUS_SUCCESSFUL) {
-                        final Uri apk = gestionnaire.getUriForDownloadedFile(identifiant);
-                        if (apk != null) {
-                            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    lancerInstallation(activite, apk);
-                                }
-                            });
-                        }
-                        return;
-                    }
-                    if (etat == DownloadManager.STATUS_FAILED) {
-                        return;
                     }
                 }
+                final String echec = motif;
+                fil.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (echec == null) {
+                            lancerInstallation(activite, FichierProvider.uri("Baguette-maj.apk"));
+                        } else {
+                            Toast.makeText(activite, "更新下载失败：" + echec,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
             }
         }, "baguette-maj-telechargement").start();
+    }
+
+    private static void telecharger(String url, File cible) throws Exception {
+        HttpURLConnection lien = (HttpURLConnection) new URL(url).openConnection();
+        lien.setConnectTimeout(10000);
+        lien.setReadTimeout(15000);
+        lien.setInstanceFollowRedirects(true);
+        lien.setRequestProperty("User-Agent", "Baguette/" + VERSION);
+        lien.connect();
+        int code = lien.getResponseCode();
+        if (code != 200) {
+            throw new IllegalStateException("HTTP " + code);
+        }
+        InputStream flux = lien.getInputStream();
+        File temporaire = new File(cible.getParentFile(), cible.getName() + ".partiel");
+        java.io.FileOutputStream sortie = new java.io.FileOutputStream(temporaire);
+        try {
+            byte[] tampon = new byte[16384];
+            int lus;
+            long total = 0;
+            while ((lus = flux.read(tampon)) > 0) {
+                sortie.write(tampon, 0, lus);
+                total += lus;
+                if (total > 60L * 1024 * 1024) {
+                    throw new IllegalStateException("fichier trop gros");
+                }
+            }
+            sortie.flush();
+            if (total < 50L * 1024) {
+                throw new IllegalStateException("fichier trop petit");
+            }
+        } finally {
+            try {
+                sortie.close();
+            } catch (Exception ignore) {
+                // rien
+            }
+            try {
+                flux.close();
+            } catch (Exception ignore) {
+                // rien
+            }
+        }
+        // Un vrai APK est une archive zip : il commence par "PK".
+        java.io.FileInputStream verif = new java.io.FileInputStream(temporaire);
+        try {
+            if (verif.read() != 'P' || verif.read() != 'K') {
+                throw new IllegalStateException("ce n'est pas un APK");
+            }
+        } finally {
+            verif.close();
+        }
+        if (cible.exists() && !cible.delete()) {
+            throw new IllegalStateException("impossible de remplacer l'ancien fichier");
+        }
+        if (!temporaire.renameTo(cible)) {
+            throw new IllegalStateException("impossible d'enregistrer le fichier");
+        }
     }
 
     private static void lancerInstallation(Activity activite, Uri apk) {
