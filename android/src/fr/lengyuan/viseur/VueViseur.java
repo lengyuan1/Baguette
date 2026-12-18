@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -17,7 +17,7 @@ import android.view.View;
  * Tout l'ecran est dessine ici : une seule vue, aucun fichier de mise en page.
  * Deux facons de bouger le curseur : viser avec le telephone, ou glisser le doigt.
  */
-public class VueBaguette extends View {
+public class VueViseur extends View {
 
     private static final int FOND = 0xFF0E1116;
     private static final int SURFACE = 0xFF151A21;
@@ -138,37 +138,47 @@ public class VueBaguette extends View {
 
     private Runnable demandeConnexion;
 
-    public VueBaguette(Context contexte) {
+    // --- micro-interactions : ressort des boutons, apparition du tiroir, balayage d'etat
+    /** Progression du ressort de chaque bouton (0 = relache, 1 = enfonce). */
+    private final float[] ressort = new float[6];
+    private final float[] ressortVitesse = new float[6];
+    private final boolean[] ressortPresse = new boolean[6];
+    private boolean ressortAnime;
+    private long tiroirDepuis;
+    private long modeDepuis;
+    private long calibrageDepuis;
+
+    public VueViseur(Context contexte) {
         super(contexte);
         dp = contexte.getResources().getDisplayMetrics().density;
         air = new Air(contexte);
         vibreur = (Vibrator) contexte.getSystemService(Context.VIBRATOR_SERVICE);
         sansGyro = !air.disponible();
-        axe = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        axe = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getInt("axe", Air.AXE_HAUT);
         air.setAxe(axe);
-        sensibilite = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        sensibilite = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("sensibilite", 0.85f);
-        decalageX = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        decalageX = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("decalageX", 0f);
-        decalageY = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        decalageY = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("decalageY", 0f);
         // Le calibrage est garde : sinon il faudrait refaire les 5 etapes a chaque
         // demarrage (et apres chaque mise a jour). Le bouton "重新校准" reste la pour ca.
-        lacet0 = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        lacet0 = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_lacet", 0f);
-        tangage0 = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        tangage0 = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_tangage", 0f);
-        porteeG = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        porteeG = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_gauche", 0f);
-        porteeD = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        porteeD = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_droite", 0f);
-        porteeHt = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        porteeHt = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_haut", 0f);
-        porteeBs = contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        porteeBs = contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getFloat("cal_bas", 0f);
         calibre = porteeG > 0f && porteeD > 0f && porteeHt > 0f && porteeBs > 0f
-                && contexte.getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                && contexte.getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                         .getInt("cal_axe", -1) == axe;
         if (calibre) {
             // Rien a refaire : on vise directement des la premiere image.
@@ -203,7 +213,7 @@ public class VueBaguette extends View {
                 if (accepte) {
                     String ip = reseau.cible();
                     if (ip != null && codeEnCours != null) {
-                        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+                        getContext().getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                                 .edit().putString("ip", ip).putString("code", codeEnCours).apply();
                     }
                     vibration(18);
@@ -352,10 +362,17 @@ public class VueBaguette extends View {
                 // Appui maintenu plus de 300 ms : l'utilisateur veut glisser (deplacer une
                 // fenetre, selectionner du texte). On enfonce le bouton et on rend la main
                 // au suivi, sinon le curseur resterait bloque pendant tout l'appui.
-                if (!glisse && presseDepuis != 0 && maintenant - presseDepuis >= 300) {
+                if (!glisse && presseDepuis != 0 && maintenant - presseDepuis >= 220) {
                     glisse = true;
                     gele = false;
                     stableDepuis = 0;
+                    // Le glisser part net : on jette le residu de lissage et on force un
+                    // envoi immediat, sinon le debut du glisser "flotte" pendant 100 ms.
+                    rattrapX = 0f;
+                    rattrapY = 0f;
+                    dernierX = -1;
+                    dernierY = -1;
+                    dernierEnvoi = 0;
                     reseau.position((int) (viseeX * 65535), (int) (viseeY * 65535));
                     reseau.bouton(1, true);
                     vibration(14);
@@ -480,6 +497,9 @@ public class VueBaguette extends View {
     protected void onDraw(Canvas c) {
         super.onDraw(c);
         c.drawColor(FOND);
+        if (ressortAnime) {
+            avancerRessorts();
+        }
         float W = getWidth();
         float H = getHeight() - margeBas;
         float haut = margeHaut;
@@ -494,8 +514,20 @@ public class VueBaguette extends View {
         }
         if (calibrage) {
             ecranCalibrage(c, W, H);
-        } else if (connecte) {
+        }
+        long maintenant = System.currentTimeMillis();
+        // Le balayage de la pastille et les apparitions ne tournent que le temps utile :
+        // pas d'animation qui tourne dans le vide, donc pas de batterie gaspillee.
+        // Le balayage lent se contente de 25 images/s, les vraies animations restent a 60.
+        boolean animeVite = connecte
+                || ressortAnime
+                || maintenant - modeDepuis < 260
+                || (plusOuvert && maintenant - tiroirDepuis < 900)
+                || (calibrage && maintenant - calibrageDepuis < 700);
+        if (animeVite) {
             postInvalidateOnAnimation();
+        } else if (!connecte && !calibrage) {
+            postInvalidateDelayed(40);
         }
     }
 
@@ -504,7 +536,7 @@ public class VueBaguette extends View {
         f.setTypeface(policeGras);
         f.setColor(TXT);
         f.setTextSize(23 * dp);
-        c.drawText("BAGUETTE", pad, y + 20 * dp, f);
+        c.drawText("VISEUR", pad, y + 20 * dp, f);
 
         f.setTypeface(police);
         f.setColor(TXT_DOUX);
@@ -528,6 +560,38 @@ public class VueBaguette extends View {
         String texte = connecte ? (hoteNom.isEmpty() ? "已连接" : hoteNom) : "未连接 · 点这里";
         texte = couper(texte, zoneEtat.width() - 32 * dp, 11 * dp);
         c.drawText(texte, zoneEtat.left + 29 * dp, zoneEtat.centerY() + 4 * dp, f);
+
+        if (!connecte) {
+            balayageEtat(c);
+        }
+    }
+
+    /**
+     * Un reflet qui traverse la pastille d'etat toutes les 1,6 s : l'oeil comprend tout
+     * seul qu'il y a quelque chose a toucher. On ne le fait que hors connexion, donc
+     * l'animation s'arrete des qu'on est branche.
+     */
+    private void balayageEtat(Canvas c) {
+        long cycle = System.currentTimeMillis() % 1600L;
+        if (cycle > 520L) {
+            return;
+        }
+        float p = cycle / 520f;
+        c.save();
+        rr.set(zoneEtat);
+        Path pastille = new Path();
+        pastille.addRoundRect(rr, zoneEtat.height() / 2f, zoneEtat.height() / 2f,
+                Path.Direction.CW);
+        c.clipPath(pastille);
+        float largeur = zoneEtat.width();
+        float cx = zoneEtat.left - largeur * 0.4f + largeur * 1.8f * p;
+        float demi = largeur * 0.3f;
+        f.setShader(new LinearGradient(cx - demi, 0f, cx + demi, 0f,
+                new int[]{0x00FFFFFF, 0x30FFFFFF, 0x00FFFFFF},
+                new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(zoneEtat, f);
+        f.setShader(null);
+        c.restore();
     }
 
     private void modes(Canvas c, float W, float haut, float pad) {
@@ -538,6 +602,8 @@ public class VueBaguette extends View {
         for (int i = 0; i < 2; i++) {
             zoneMode[i].set(pad + i * (largeur + 6 * dp), y,
                     pad + i * (largeur + 6 * dp) + largeur, y + h);
+            c.save();
+            c.scale(echelle(i), echelle(i), zoneMode[i].centerX(), zoneMode[i].centerY());
             rr.set(zoneMode[i]);
             boolean actif = mode == i;
             f.setColor(actif ? 0x224B84F7 : SURFACE);
@@ -550,6 +616,7 @@ public class VueBaguette extends View {
             float lt = f.measureText(titres[i]);
             c.drawText(titres[i], zoneMode[i].centerX() - lt / 2f,
                     zoneMode[i].centerY() + 4.5f * dp, f);
+            c.restore();
         }
     }
 
@@ -574,11 +641,19 @@ public class VueBaguette extends View {
         c.restore();
         trait.setStrokeWidth(1.2f * dp);
 
+        // A chaque changement de mode, le contenu du pave remonte de 6 dp en 180 ms :
+        // on voit que quelque chose a change, sans que l'ecran "saute".
+        float pRevele = Math.min(1f, (System.currentTimeMillis() - modeDepuis) / 180f);
+        float glisse = (1f - (1f - pRevele) * (1f - pRevele) * (1f - pRevele)) * 6f * dp;
+        c.save();
+        c.translate(0f, 6f * dp - glisse);
+
         if (mode == MODE_AIR) {
             dessinerVisee(c);
         } else {
             dessinerPave(c);
         }
+
         trait.setColor(BORD);
         c.drawRoundRect(rr, 20 * dp, 20 * dp, trait);
 
@@ -621,6 +696,7 @@ public class VueBaguette extends View {
             float lt = f.measureText(aide);
             c.drawText(aide, zonePad.centerX() - lt / 2f, zonePad.bottom - 15 * dp, f);
         }
+        c.restore();
     }
 
     private void dessinerVisee(Canvas c) {
@@ -771,6 +847,8 @@ public class VueBaguette extends View {
         for (int i = 0; i < 4; i++) {
             zones[i].set(pad + i * (largeur + ecart), y,
                     pad + i * (largeur + ecart) + largeur, y + h);
+            c.save();
+            c.scale(echelle(i + 2), echelle(i + 2), zones[i].centerX(), zones[i].centerY());
             rr.set(zones[i]);
             boolean principal = i == 0;
             f.setColor(principal ? BLEU : (i == 3 && plusOuvert ? 0x224B84F7 : SURFACE2));
@@ -785,6 +863,7 @@ public class VueBaguette extends View {
             float lt = f.measureText(titres[i]);
             c.drawText(titres[i], zones[i].centerX() - lt / 2f,
                     zones[i].centerY() + 4.5f * dp, f);
+            c.restore();
         }
     }
 
@@ -792,8 +871,17 @@ public class VueBaguette extends View {
         float h = 200 * dp;
         float y = H - 24 * dp - 62 * dp - 10 * dp - h;
         rr.set(pad, y, W - pad, y + h);
+        // Le tiroir monte de 12 dp en fondu, puis chaque touche apparait l'une apres
+        // l'autre (40 ms d'ecart) : l'oeil suit l'ordre au lieu de tout prendre d'un coup.
+        long depuis = System.currentTimeMillis() - tiroirDepuis;
+        float p = Math.min(1f, depuis / 180f);
+        float montee = (1f - (1f - p) * (1f - p) * (1f - p)) * 12f * dp;
+        c.save();
+        c.translate(0f, montee);
         f.setColor(SURFACE2);
+        f.setAlpha((int) (255 * Math.min(1f, depuis / 150f)));
         c.drawRoundRect(rr, 18 * dp, 18 * dp, f);
+        f.setAlpha(255);
         trait.setColor(BORD);
         c.drawRoundRect(rr, 18 * dp, 18 * dp, trait);
 
@@ -808,14 +896,18 @@ public class VueBaguette extends View {
         float cote = (rr.width() - 6 * 10 * dp) / 5f;
         for (int ligne = 0; ligne < 2; ligne++) {
             for (int i = 0; i < 5; i++) {
+                int k = ligne * 5 + i;
+                int a = alphaRevele(depuis, k);
                 float bx = rr.left + 5 * dp + i * (cote + 10 * dp);
                 float by = rr.top + 12 * dp + ligne * 46 * dp;
                 RectF zone = new RectF(bx, by, bx + cote, by + 38 * dp);
                 zoneTouches[ligne][i].set(zone);
                 rr2.set(zone);
                 f.setColor(SURFACE);
+                f.setAlpha(a);
                 c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
                 f.setColor(TXT);
+                f.setAlpha(a);
                 f.setTypeface(police);
                 f.setTextSize(10.5f * dp);
                 float lt = f.measureText(titres[ligne][i]);
@@ -823,32 +915,112 @@ public class VueBaguette extends View {
                         zone.centerY() + 4 * dp, f);
             }
         }
+        f.setAlpha(255);
 
         RectF bureau = new RectF(rr.left + 5 * dp, rr.top + 12 * dp + 92 * dp,
                 rr.right - 5 * dp, rr.top + 12 * dp + 128 * dp);
         zoneBureau.set(bureau);
         rr2.set(bureau);
+        int aBureau = alphaRevele(depuis, 10);
         f.setColor(0x224B84F7);
+        f.setAlpha(aBureau);
         c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
         f.setColor(TXT);
+        f.setAlpha(aBureau);
         f.setTypeface(policeGras);
         f.setTextSize(11 * dp);
-        String t = "显示桌面（Win+D）";
-        float lt = f.measureText(t);
-        c.drawText(t, bureau.centerX() - lt / 2f, bureau.centerY() + 4 * dp, f);
+        String tdBureau = "显示桌面（Win+D）";
+        float lt = f.measureText(tdBureau);
+        c.drawText(tdBureau, bureau.centerX() - lt / 2f, bureau.centerY() + 4 * dp, f);
 
         RectF maj = new RectF(rr.left + 5 * dp, bureau.bottom + 8 * dp,
                 rr.right - 5 * dp, bureau.bottom + 44 * dp);
         zoneMaj.set(maj);
         rr2.set(maj);
+        int aMaj = alphaRevele(depuis, 11);
         f.setColor(SURFACE);
+        f.setAlpha(aMaj);
         c.drawRoundRect(rr2, 10 * dp, 10 * dp, f);
         f.setColor(TXT);
+        f.setAlpha(aMaj);
         f.setTypeface(policeGras);
         f.setTextSize(11 * dp);
         String tm = "检查更新 · v" + MiseAJour.VERSION;
         float lm = f.measureText(tm);
         c.drawText(tm, maj.centerX() - lm / 2f, maj.centerY() + 4 * dp, f);
+        f.setAlpha(255);
+        c.restore();
+    }
+
+    /** Fondu par element : 40 ms d'ecart entre deux, 180 ms par element. */
+    private int alphaRevele(long depuis, int rang) {
+        float p = (depuis - rang * 40f) / 180f;
+        if (p <= 0f) {
+            return 0;
+        }
+        if (p >= 1f) {
+            return 255;
+        }
+        float e = 1f - (1f - p) * (1f - p) * (1f - p);
+        return (int) (255 * e);
+    }
+
+    // ------------------------------------------------------------- micro-interactions
+
+    private void ouvrirTiroir(boolean ouvrir) {
+        if (plusOuvert == ouvrir) {
+            return;
+        }
+        plusOuvert = ouvrir;
+        tiroirDepuis = System.currentTimeMillis();
+        invalidate();
+    }
+
+    private void appuyerRessort(int bouton) {
+        if (bouton < 0 || bouton >= ressort.length) {
+            return;
+        }
+        ressortPresse[bouton] = true;
+        ressortAnime = true;
+        postInvalidateOnAnimation();
+    }
+
+    private void relacherRessorts() {
+        for (int i = 0; i < ressortPresse.length; i++) {
+            ressortPresse[i] = false;
+        }
+        ressortAnime = true;
+        postInvalidateOnAnimation();
+    }
+
+    /**
+     * Ressort simple : le bouton s'enfonce a 0,96 puis revient en depassant legerement sa
+     * taille, comme un vrai bouton. On integre par image, pas de dependance.
+     */
+    private void avancerRessorts() {
+        boolean bouge = false;
+        for (int i = 0; i < ressort.length; i++) {
+            float cible = ressortPresse[i] ? 1f : 0f;
+            ressortVitesse[i] += (cible - ressort[i]) * 0.34f;
+            ressortVitesse[i] *= 0.60f;
+            ressort[i] += ressortVitesse[i];
+            if (Math.abs(ressortVitesse[i]) > 0.0008f
+                    || Math.abs(cible - ressort[i]) > 0.002f) {
+                bouge = true;
+            } else {
+                ressort[i] = cible;
+                ressortVitesse[i] = 0f;
+            }
+        }
+        ressortAnime = bouge;
+    }
+
+    private float echelle(int bouton) {
+        if (bouton < 0 || bouton >= ressort.length) {
+            return 1f;
+        }
+        float v = Math.max(-0.2f, Math.min(1.2f, ressort[bouton]));
+        return 1f - 0.045f * v;
     }
 
     private void ecranCalibrage(Canvas c, float W, float H) {
@@ -936,11 +1108,20 @@ public class VueBaguette extends View {
 
         float largeur = W * 0.44f;
         float gx = (W - largeur) / 2f;
+        // Les 5 points arrivent l'un apres l'autre (60 ms) : on lit la progression au lieu
+        // de la decouvrir d'un bloc. Chaque point deja valide garde sa taille pleine.
+        long depuisPoints = System.currentTimeMillis() - calibrageDepuis;
         for (int i = 0; i < CALIBRAGE_ETAPES; i++) {
+            float pi = (depuisPoints - i * 60f) / 220f;
+            pi = Math.max(0f, Math.min(1f, pi));
+            float ei = 1f - (1f - pi) * (1f - pi) * (1f - pi);
+            float rayon = 3.5f * dp * (0.55f + 0.45f * ei);
             f.setColor(i <= etapeCalibrage ? BLEU : SURFACE2);
+            f.setAlpha((int) (255 * ei));
             c.drawCircle(gx + i * (largeur / (CALIBRAGE_ETAPES - 1f)), H * 0.765f,
-                    3.5f * dp, f);
+                    rayon, f);
         }
+        f.setAlpha(255);
 
         f.setColor(TXT_DOUX);
         f.setTextSize(10 * dp);
@@ -1004,10 +1185,12 @@ public class VueBaguette extends View {
                     return true;
                 }
                 if (zoneMode[0].contains(x, y)) {
+                    appuyerRessort(0);
                     changerMode(MODE_AIR);
                     return true;
                 }
                 if (zoneMode[1].contains(x, y)) {
+                    appuyerRessort(1);
                     changerMode(MODE_PAD);
                     return true;
                 }
@@ -1043,7 +1226,7 @@ public class VueBaguette extends View {
                     }
                     if (zoneMaj.contains(x, y)) {
                         vibration(10);
-                        plusOuvert = false;
+                        ouvrirTiroir(false);
                         if (demandeMaj != null) {
                             demandeMaj.run();
                         }
@@ -1062,22 +1245,25 @@ public class VueBaguette extends View {
                     }
                 }
                 if (zoneGauche.contains(x, y)) {
+                    appuyerRessort(2);
                     cliquer(1);
                     return true;
                 }
                 if (zoneDroite.contains(x, y)) {
+                    appuyerRessort(3);
                     cliquer(2);
                     return true;
                 }
                 if (zoneMolette.contains(x, y)) {
+                    appuyerRessort(4);
                     vibration(10);
                     reseau.molette(y < zoneMolette.centerY() ? 120 : -120, 0);
                     return true;
                 }
                 if (zonePlus.contains(x, y)) {
+                    appuyerRessort(5);
                     vibration(10);
-                    plusOuvert = !plusOuvert;
-                    invalidate();
+                    ouvrirTiroir(!plusOuvert);
                     return true;
                 }
                 if (zonePad.contains(x, y)) {
@@ -1128,15 +1314,16 @@ public class VueBaguette extends View {
                     moletteAccum += ecart;
                     // Il faut avoir glisse franchement : sinon deux doigts qui tremblent
                     // un peu deviendraient un defilement et le clic droit serait perdu.
-                    if (!defile && Math.abs(moletteAccum) > 12 * dp) {
+                    if (!defile && Math.abs(moletteAccum) > 10 * dp) {
                         defile = true;
                     }
                     if (defile) {
                         // Doigts vers le haut = molette vers le haut, comme un pave tactile.
-                        int crans = (int) (moletteAccum / (14 * dp));
+                        // 20 dp par cran : moins nerveux qu'avant, un geste = un vrai cran.
+                        int crans = (int) (moletteAccum / (20 * dp));
                         if (crans != 0) {
                             reseau.molette(-crans * 120, 0);
-                            moletteAccum -= crans * 14 * dp;
+                            moletteAccum -= crans * 20 * dp;
                         }
                     }
                     return true;
@@ -1148,7 +1335,7 @@ public class VueBaguette extends View {
                         return true;
                     }
                     float ecart = moyenne - pincementY;
-                    if (Math.abs(ecart) > 8 * dp) {
+                    if (Math.abs(ecart) > 10 * dp) {
                         reseau.molette(ecart > 0 ? -120 : 120, 0);
                         pincementY = moyenne;
                     }
@@ -1187,6 +1374,7 @@ public class VueBaguette extends View {
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                relacherRessorts();
                 if (mode == MODE_AIR) {
                     if (ignorerLeve) {
                         ignorerLeve = false;
@@ -1208,7 +1396,7 @@ public class VueBaguette extends View {
                     }
                     if (gele) {
                         boolean tape = action == MotionEvent.ACTION_UP && presseDepuis != 0
-                                && System.currentTimeMillis() - presseDepuis < 300;
+                                && System.currentTimeMillis() - presseDepuis < 220;
                         presseDepuis = 0;
                         doigtLeve = true;
                         geleDepuis = System.currentTimeMillis();
@@ -1276,7 +1464,7 @@ public class VueBaguette extends View {
         }
         decalageX = Math.max(-0.04f, Math.min(0.04f, decalageX));
         decalageY = Math.max(-0.04f, Math.min(0.04f, decalageY));
-        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        getContext().getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .edit().putFloat("decalageX", decalageX).putFloat("decalageY", decalageY).apply();
         vibration(6);
         invalidate();
@@ -1285,7 +1473,7 @@ public class VueBaguette extends View {
     private void basculerAxe() {
         axe = axe == Air.AXE_HAUT ? Air.AXE_ARRIERE : Air.AXE_HAUT;
         air.setAxe(axe);
-        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        getContext().getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .edit().putInt("axe", axe).apply();
         calibre = false;
         gele = false;
@@ -1297,7 +1485,7 @@ public class VueBaguette extends View {
 
     private void changerSensibilite(float pas) {
         sensibilite = Math.max(0.30f, Math.min(2.00f, sensibilite + pas));
-        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        getContext().getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .edit().putFloat("sensibilite", sensibilite).apply();
         vibration(8);
         invalidate();
@@ -1312,6 +1500,7 @@ public class VueBaguette extends View {
         mode = nouveau;
         calibre = false;
         plusOuvert = false;
+        modeDepuis = System.currentTimeMillis();
         if (mode == MODE_AIR) {
             air.demarrer();
             if (sansGyro) {
@@ -1340,6 +1529,7 @@ public class VueBaguette extends View {
             historique.clear();
         }
         calibrageBattement = System.currentTimeMillis();
+        calibrageDepuis = System.currentTimeMillis();
         air.demarrer();
         invalidate();
     }
@@ -1423,7 +1613,7 @@ public class VueBaguette extends View {
         porteeBs = bas;
         calibrage = false;
         calibre = true;
-        getContext().getSharedPreferences("baguette", Context.MODE_PRIVATE).edit()
+        getContext().getSharedPreferences("VISEUR", Context.MODE_PRIVATE).edit()
                 .putFloat("cal_lacet", lacet0)
                 .putFloat("cal_tangage", tangage0)
                 .putFloat("cal_gauche", porteeG)

@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.os.Handler;
 import android.os.Looper;
@@ -148,7 +148,7 @@ public class Reseau {
                     }
                 }
             }
-        }, "baguette-emission");
+        }, "VISEUR-emission");
         emission.setDaemon(true);
         emission.start();
 
@@ -178,7 +178,7 @@ public class Reseau {
                     }
                 }
             }
-        }, "baguette-reception");
+        }, "VISEUR-reception");
         reception.setDaemon(true);
         reception.start();
     }

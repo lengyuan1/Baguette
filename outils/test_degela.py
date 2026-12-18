@@ -1,7 +1,7 @@
 """Verifie que le curseur ne bouge pas pendant l'appui, et repart vite apres.
 
 Usage : runtime\\python\\python.exe outils\\test_degela.py
-Le serveur Baguette doit tourner, et l'application doit etre calibree sur l'emulateur.
+Le serveur Viseur doit tourner, et l'application doit etre calibree sur l'emulateur.
 """
 import ctypes
 import ctypes.wintypes as wt

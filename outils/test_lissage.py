@@ -1,7 +1,7 @@
 """Mesure le lissage du serveur : envoie une cible loin, echantillonne le curseur reel.
 
 Usage : runtime\\python\\python.exe outils\\test_lissage.py
-Le serveur Baguette doit tourner (code lu dans code.txt).
+Le serveur Viseur doit tourner (code lu dans code.txt).
 """
 import ctypes
 import ctypes.wintypes as wt

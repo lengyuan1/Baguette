@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -27,9 +27,9 @@ import java.net.URL;
 public final class MiseAJour {
 
     /** Version de cette compilation. A garder alignee avec AndroidManifest.xml. */
-    public static final String VERSION = "1.3.0";
+    public static final String VERSION = "2.0.0";
 
-    private static final String DEPOT = "lengyuan1/Baguette";
+    private static final String DEPOT = "lengyuan1/Viseur";
     private static final String API = "https://api.github.com/repos/" + DEPOT + "/releases/latest";
 
     public interface Ecoute {
@@ -56,7 +56,7 @@ public final class MiseAJour {
                     HttpURLConnection lien = (HttpURLConnection) new URL(API).openConnection();
                     lien.setConnectTimeout(8000);
                     lien.setReadTimeout(8000);
-                    lien.setRequestProperty("User-Agent", "Baguette/" + VERSION);
+                    lien.setRequestProperty("User-Agent", "VISEUR/" + VERSION);
                     lien.setRequestProperty("Accept", "application/vnd.github+json");
                     int code = lien.getResponseCode();
                     if (code == 404) {
@@ -134,7 +134,7 @@ public final class MiseAJour {
                     }
                 });
             }
-        }, "baguette-maj-verif").start();
+        }, "VISEUR-maj-verif").start();
     }
 
     /** Vrai si Android autorise cette appli a installer un paquet. */
@@ -166,7 +166,7 @@ public final class MiseAJour {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final File cible = new File(activite.getCacheDir(), "Baguette-maj.apk");
+                final File cible = new File(activite.getCacheDir(), "VISEUR-maj.apk");
                 String motif = "?";
                 // Deux essais : un Wi-Fi qui hoquette ne doit pas faire echouer la mise a jour.
                 for (int essai = 0; essai < 2; essai++) {
@@ -186,7 +186,7 @@ public final class MiseAJour {
                     @Override
                     public void run() {
                         if (echec == null) {
-                            lancerInstallation(activite, FichierProvider.uri("Baguette-maj.apk"));
+                            lancerInstallation(activite, FichierProvider.uri("VISEUR-maj.apk"));
                         } else {
                             Toast.makeText(activite, "更新下载失败：" + echec,
                                     Toast.LENGTH_LONG).show();
@@ -194,7 +194,7 @@ public final class MiseAJour {
                     }
                 });
             }
-        }, "baguette-maj-telechargement").start();
+        }, "VISEUR-maj-telechargement").start();
     }
 
     private static void telecharger(String url, File cible) throws Exception {
@@ -202,7 +202,7 @@ public final class MiseAJour {
         lien.setConnectTimeout(10000);
         lien.setReadTimeout(15000);
         lien.setInstanceFollowRedirects(true);
-        lien.setRequestProperty("User-Agent", "Baguette/" + VERSION);
+        lien.setRequestProperty("User-Agent", "VISEUR/" + VERSION);
         lien.connect();
         int code = lien.getResponseCode();
         if (code != 200) {

@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -18,7 +18,7 @@ import java.io.FileNotFoundException;
  */
 public class FichierProvider extends ContentProvider {
 
-    public static final String AUTORITE = "fr.lengyuan.baguette.fichiers";
+    public static final String AUTORITE = "fr.lengyuan.viseur.fichiers";
 
     public static Uri uri(String nom) {
         return Uri.parse("content://" + AUTORITE + "/" + nom);

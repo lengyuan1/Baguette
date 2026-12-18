@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Baguette — serveur PC.
+"""VISEUR — serveur PC.
 
 Transforme un telephone Android en souris / telecommande pour ce PC.
 Aucune dependance : socket UDP + user32.SendInput via ctypes.
 
 Usage :
-    python BaguetteServeur.py            (port 48765 par defaut)
-    python BaguetteServeur.py --port 50000
+    python VISEURServeur.py            (port 48765 par defaut)
+    python VISEURServeur.py --port 50000
 
 Ce que le telephone peut faire :
     - deplacer le curseur (relatif, ou absolu "je vise cet endroit de l'ecran")
@@ -28,7 +28,7 @@ import time
 
 # ------------------------------------------------------------------ paquets
 MAGIC = 0x57
-TRACE = bool(os.environ.get("BAGUETTE_TRACE"))
+TRACE = bool(os.environ.get("VISEUR_TRACE"))
 T_MOVE_REL = 1
 T_MOVE_ABS = 2
 T_CLICK = 3
@@ -248,14 +248,14 @@ class Serveur:
             finally:
                 probe.close()
         print("")
-        print("  Baguette — serveur pret")
+        print("  VISEUR — serveur pret")
         print("  ----------------------------------------")
         print("  Port          : %d" % self.port)
         for ip in adresses:
             print("  Adresse       : %s" % ip)
         print("  Code d'appariement : %s" % self.code)
         print("  ----------------------------------------")
-        print("  Sur le telephone : ouvrir Baguette, choisir ce PC,")
+        print("  Sur le telephone : ouvrir VISEUR, choisir ce PC,")
         print("  saisir le code ci-dessus. Ctrl+C pour arreter.")
         print("")
 
@@ -435,7 +435,7 @@ class Serveur:
 
 
 def main():
-    parseur = argparse.ArgumentParser(description="Baguette — serveur PC")
+    parseur = argparse.ArgumentParser(description="VISEUR — serveur PC")
     parseur.add_argument("--port", type=int, default=48765)
     args = parseur.parse_args()
     if sys.platform != "win32":

@@ -1,4 +1,4 @@
-# Construit l'APK Baguette sans Gradle : aapt2 + javac + d8 + apksigner.
+# Construit l'APK Viseur sans Gradle : aapt2 + javac + d8 + apksigner.
 # Usage : powershell -ExecutionPolicy Bypass -File build-apk.ps1
 $ErrorActionPreference = 'Stop'
 
@@ -38,7 +38,7 @@ Write-Host '5/6 assemblage'
     -A (Join-Path $racine 'assets') `
     --java (Join-Path $build 'gen') `
     --min-sdk-version 24 --target-sdk-version 36 `
-    --version-code 1 --version-name '1.0.0' `
+    --version-code 8 --version-name '2.0.0' `
     (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link a echoue' }
 
@@ -56,14 +56,14 @@ $zip.Dispose()
 if ($LASTEXITCODE -ne 0) { throw 'zipalign a echoue' }
 
 Write-Host '6/6 signature'
-$ks = Join-Path $racine 'baguette.jks'
+$ks = Join-Path $racine 'viseur.jks'
 if (-not (Test-Path $ks)) {
     & (Join-Path $java 'keytool.exe') -genkeypair -v -keystore $ks -alias baguette `
         -keyalg RSA -keysize 2048 -validity 10000 `
         -storepass baguette -keypass baguette `
-        -dname 'CN=Baguette, OU=Outils, O=lengyuan1, L=Paris, C=FR' | Out-Null
+        -dname 'CN=Viseur, OU=Outils, O=lengyuan1, L=Paris, C=FR' | Out-Null
 }
-$apk = Join-Path $dist 'Baguette.apk'
+$apk = Join-Path $dist 'Viseur.apk'
 & (Join-Path $bt 'apksigner.bat') sign --ks $ks --ks-pass 'pass:baguette' `
     --key-pass 'pass:baguette' --out $apk (Join-Path $build 'aligned.apk')
 if ($LASTEXITCODE -ne 0) { throw 'apksigner a echoue' }

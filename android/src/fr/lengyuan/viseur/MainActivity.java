@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -26,7 +26,7 @@ import android.widget.Toast;
 /** L'unique activite : une vue plein ecran, plus une boite de dialogue pour se connecter. */
 public class MainActivity extends Activity {
 
-    private VueBaguette vue;
+    private VueViseur vue;
     private AlertDialog dialogue;
     private EditText champCode;
     private EditText champIp;
@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
         super.onCreate(etat);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        vue = new VueBaguette(this);
+        vue = new VueViseur(this);
         verrouillerWifi();
         vue.surDemandeConnexion(new Runnable() {
             @Override
@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
         setContentView(vue);
         appliquerPleinEcran();
 
-        SharedPreferences prefs = getSharedPreferences("baguette", Context.MODE_PRIVATE);
+        SharedPreferences prefs = getSharedPreferences("VISEUR", Context.MODE_PRIVATE);
         String ip = prefs.getString("ip", "");
         String code = prefs.getString("code", "");
         // Permet de lancer l'appli depuis un script : --es ip 10.0.2.2 --es code 1234
@@ -101,7 +101,7 @@ public class MainActivity extends Activity {
                     getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wifi != null) {
                 verrouWifi = wifi.createWifiLock(
-                        android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "baguette:visee");
+                        android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "VISEUR:visee");
                 verrouWifi.setReferenceCounted(false);
                 verrouWifi.acquire();
             }
@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
             majEnAttente = url;
             new AlertDialog.Builder(this)
                     .setTitle("还差一步：允许安装")
-                    .setMessage("Android 要求先允许 Baguette 安装应用。\n\n"
+                    .setMessage("Android 要求先允许 VISEUR 安装应用。\n\n"
                             + "下一页把「允许来自此来源的应用」打开，然后按返回键回来，"
                             + "我会自动接着下载。")
                     .setNegativeButton("知道了", null)
@@ -279,7 +279,7 @@ public class MainActivity extends Activity {
         boite.setPadding(dp(22), dp(18), dp(22), dp(6));
 
         TextView intro = new TextView(this);
-        intro.setText("1. 在电脑上双击 Baguette 服务端\n2. 手机和电脑连同一个 Wi-Fi\n"
+        intro.setText("1. 在电脑上双击 VISEUR 服务端\n2. 手机和电脑连同一个 Wi-Fi\n"
                 + "3. 填入电脑窗口里显示的 4 位配对码");
         intro.setTextSize(13);
         intro.setTextColor(0xFF8A93A0);
@@ -318,11 +318,11 @@ public class MainActivity extends Activity {
         champIp.setSingleLine(true);
         champIp.setBackground(fondChamp());
         champIp.setPadding(dp(12), dp(10), dp(12), dp(10));
-        String dernier = getSharedPreferences("baguette", Context.MODE_PRIVATE)
+        String dernier = getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                 .getString("ip", "");
         if (dernier != null && dernier.length() > 0) {
             champIp.setText(dernier);
-            champCode.setText(getSharedPreferences("baguette", Context.MODE_PRIVATE)
+            champCode.setText(getSharedPreferences("VISEUR", Context.MODE_PRIVATE)
                     .getString("code", ""));
         }
         boite.addView(champIp, new LinearLayout.LayoutParams(

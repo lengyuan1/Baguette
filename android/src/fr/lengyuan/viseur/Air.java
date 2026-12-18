@@ -1,4 +1,4 @@
-package fr.lengyuan.baguette;
+package fr.lengyuan.viseur;
 
 import android.content.Context;
 import android.hardware.Sensor;
@@ -91,7 +91,7 @@ public class Air implements SensorEventListener {
         actif = true;
         // Les mesures arrivent sur leur propre fil : meme si l'affichage prend 10 ms a
         // redessiner, la visee n'est plus retardee. C'est ce qui faisait "pas collant".
-        fil = new HandlerThread("baguette-capteur");
+        fil = new HandlerThread("VISEUR-capteur");
         fil.start();
         filMessages = new Handler(fil.getLooper());
         // Priorite d'affichage : le systeme livre les mesures avant les taches de fond.

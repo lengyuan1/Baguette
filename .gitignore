@@ -10,4 +10,6 @@ __pycache__/
 outils/capture.log
 outils/capture.err
 android/*.png
+!android/v200.png
+!android/capture-menu.png
 outils/test.log
